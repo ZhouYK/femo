@@ -145,7 +145,7 @@ describe('useModel test', () => {
 
   });
 
-  testKnownIssue(isDevelopment, 'femo#71', 'useModel onChange', async () => {
+  testKnownIssue({ when: isDevelopment, issue: 'femo#71', expected: 1, received: 0 }, 'useModel onChange', async () => {
     const onChange_mock = jest.fn((nextState: any, prevState: any) => {
       return {nextState, prevState}
     });
@@ -536,7 +536,7 @@ describe('useModel test', () => {
     })
   });
 
-  testKnownIssue(isDevelopment, 'femo#71', 'useModel onUpdate', async () => {
+  testKnownIssue({ when: isDevelopment, issue: 'femo#71', expected: 1, received: 0 }, 'useModel onUpdate', async () => {
 
     const updateCallback_mock = jest.fn((state, prevState) => {
       return Object.is(state, prevState);
@@ -649,7 +649,7 @@ describe('useModel test', () => {
 
   });
 
-  testKnownIssue(isDevelopment, 'femo#71', 'useModel onUpdate race condition test', async () => {
+  testKnownIssue({ when: isDevelopment, issue: 'femo#71', expected: 1, received: 0 }, 'useModel onUpdate race condition test', async () => {
 
     const onUpdateMock_1 = jest.fn((state, prevState) => {
       return Object.is(state, prevState);
@@ -996,7 +996,7 @@ describe('useModel test', () => {
 
   })
 
-  testKnownIssue(isDevelopment, 'femo#71', 'useModel onChange race condition test', async () => {
+  testKnownIssue({ when: isDevelopment, issue: 'femo#71', expected: 1, received: 0 }, 'useModel onChange race condition test', async () => {
 
     const onChangeMock_1 = jest.fn((state, prevState) => {
       return Object.is(state, prevState);
@@ -1312,7 +1312,7 @@ describe('useModel test', () => {
     })
   });
 
-  testKnownIssue(isDevelopment, 'femo#71', 'useModel race canceled by self', async () => {
+  testKnownIssue({ when: isDevelopment, issue: 'femo#71', expected: 1, received: 0 }, 'useModel race canceled by self', async () => {
 
     const model_2 = glue(0);
     let p1: RacePromise | undefined;
@@ -1498,10 +1498,7 @@ describe('useModel test', () => {
     unmount_1();
   });
 
-  // service 返回同步数据时，model 已更新但组件没有重新渲染
-  testKnownIssue(true, 'sync service does not rerender', 'useModel autoLoad', async () => {
-
-
+  test('useModel autoLoad', async () => {
     const service = jest.fn((s: number, data?: number) => {
       if (typeof data === 'number') return data;
       return s + 1;
@@ -1509,7 +1506,7 @@ describe('useModel test', () => {
 
     const { result, unmount } = renderHook(() => {
       const [count, updateCount] = useState(0);
-      const [age,, {
+      const [age, ageModel, {
         service: ageService,
       }] = useModel(0, service as Service<number>, [count], {
         autoLoad: false,
@@ -1517,6 +1514,7 @@ describe('useModel test', () => {
 
       return {
         age,
+        ageModel,
         ageService,
         count,
         updateCount
@@ -1527,6 +1525,7 @@ describe('useModel test', () => {
     expect(result.current.age).toBe(0);
     expect(service.mock.calls.length).toBe(0);
 
+    // 依赖变更也不会自动执行 service
     act(() => {
       result.current.updateCount((cnt) => cnt + 1);
     });
@@ -1540,11 +1539,30 @@ describe('useModel test', () => {
     })
 
     expect(result.current.count).toBe(1);
-    expect(result.current.age).toBe(100);
+    expect(result.current.ageModel()).toBe(100);
     expect(service.mock.calls.length).toBe(1);
 
     act(() => {
       unmount();
     })
   })
+
+  // service 返回同步数据时，model 已更新但组件没有重新渲染
+  testKnownIssue({
+    when: true, issue: 'sync service does not rerender', expected: 100, received: 0,
+  }, 'useModel rerender after sync service', () => {
+    const { result } = renderHook(() => {
+      const [age, ageModel, { service }] = useModel(0, (s: number, data?: number) => data ?? s, [], {
+        autoLoad: false,
+      });
+      return { age, ageModel, service };
+    });
+
+    act(() => {
+      result.current.service(100);
+    });
+    // 放在前面，确保失败的原因是没有重新渲染，而不是数据没有更新
+    if (result.current.ageModel() !== 100) throw new Error('model is not updated');
+    expect(result.current.age).toBe(100);
+  });
 });

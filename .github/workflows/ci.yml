@@ -42,8 +42,6 @@ jobs:
     name: Type check & build
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    env:
-      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -52,12 +50,5 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx tsc --noEmit -p .
-      # prebuild 会先运行一遍测试并生成覆盖率
+      # prebuild 会先运行一遍测试
       - run: npm run build
-      # 没有配置 CODECOV_TOKEN 时跳过上传
-      - name: Upload coverage
-        if: env.CODECOV_TOKEN != ''
-        uses: codecov/codecov-action@v7
-        with:
-          token: ${{ env.CODECOV_TOKEN }}
-          directory: coverage

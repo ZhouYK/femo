@@ -14,7 +14,7 @@ describe('SSR', () => {
     expect(renderToString(<App />)).toContain('hello');
   });
 
-  testKnownIssue(true, 'femo#75', 'no subscription left after rendering', () => {
+  testKnownIssue({ when: true, issue: 'femo#75', expected: false, received: true }, 'no subscription left after rendering', () => {
     const model = glue(0);
     const App = () => <p>{useModel(model)[0]}</p>;
     renderToString(<App />);

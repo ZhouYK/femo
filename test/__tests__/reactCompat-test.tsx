@@ -25,7 +25,7 @@ describe('StrictMode', () => {
   // 18+ 的开发包会在 StrictMode 下重复执行 effect
   const effectsRunTwice = reactMajor >= 18 && !isProduction;
 
-  testKnownIssue(effectsRunTwice && !isDevelopment, 'femo#71', 'useModel sync update', () => {
+  testKnownIssue({ when: effectsRunTwice && !isDevelopment, issue: 'femo#71', expected: '1', received: '0' }, 'useModel sync update', () => {
     const model = glue(0);
     const App = () => <>{useModel(model)[0]}</>;
     const { container } = render(<StrictMode><App /></StrictMode>);
@@ -33,7 +33,7 @@ describe('StrictMode', () => {
     expect(container.textContent).toBe('1');
   });
 
-  testKnownIssue(effectsRunTwice, 'femo#70', 'useModel async service', async () => {
+  testKnownIssue({ when: effectsRunTwice, issue: 'femo#70', expected: 'data:false', received: 'init:true' }, 'useModel async service', async () => {
     const App = () => {
       const [state, , { loading }] = useModel('init', () => later('data', 5), []);
       return <>{`${state}:${loading}`}</>;
@@ -70,20 +70,20 @@ describe('StrictMode', () => {
     return container;
   };
 
-  testKnownIssue(!isDevelopment, 'femo#71', 'useModel updates after being visible again', async () => {
+  testKnownIssue({ when: !isDevelopment, issue: 'femo#71', expected: '1', received: '0' }, 'useModel updates after being visible again', async () => {
     const model = glue(0);
     const container = await renderInActivity(() => <>{useModel(model)[0]}</>);
     act(() => { model(1); });
     expect(container.textContent).toBe('1');
   });
 
-  testKnownIssue(true, 'femo#71', 'useModel shows the update made while hidden', async () => {
+  testKnownIssue({ when: true, issue: 'femo#71', expected: '1', received: '0' }, 'useModel shows the update made while hidden', async () => {
     const model = glue(0);
     const container = await renderInActivity(() => <>{useModel(model)[0]}</>, () => { model(1); });
     await expectText(container, '1');
   });
 
-  testKnownIssue(true, 'femo#70', 'useModel async update after being visible again', async () => {
+  testKnownIssue({ when: true, issue: 'femo#70', expected: 'data:false', received: 'init:true' }, 'useModel async update after being visible again', async () => {
     let update: (data: Promise<string>) => void = () => undefined;
     const container = await renderInActivity(() => {
       const [state, model, { loading }] = useModel('init');
@@ -108,7 +108,7 @@ describe('StrictMode', () => {
 });
 
 describe('discarded render', () => {
-  testKnownIssue(true, 'femo#75', 'no subscription left after suspense', async () => {
+  testKnownIssue({ when: true, issue: 'femo#75', expected: false, received: true }, 'no subscription left after suspense', async () => {
     const model = glue(0);
     const App = () => <>{useModel(model, () => later(1, 5), [], { suspense: { key: 'compat' } })[0]}</>;
     const { container, unmount } = render(<Suspense fallback="loading"><App /></Suspense>);
@@ -120,7 +120,7 @@ describe('discarded render', () => {
 });
 
 describe('useDerivedState', () => {
-  testKnownIssue(reactMajor < 18, 'femo#73', 'should show the latest value of dependent model', async () => {
+  testKnownIssue({ when: reactMajor < 18, issue: 'femo#73', expected: '20', received: '0' }, 'should show the latest value of dependent model', async () => {
     const dep = glue(1);
     const App = () => <>{useDerivedState(0, () => dep() * 10, [dep])[0]}</>;
     const { container } = render(<App />);

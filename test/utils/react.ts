@@ -38,23 +38,35 @@ afterEach(() => {
   mounted.forEach((unmount) => unmount());
 });
 
+interface KnownIssue {
+  // 在什么环境下存在这个问题
+  when: boolean;
+  issue: string;
+  // 问题对应的断言结果：toBe(expected) 实际得到 received
+  expected: any;
+  received: any;
+}
+
 /**
  * 标记尚未修复的问题。
- * 满足 when 时预期用例失败；如果用例通过了，说明问题已修复，会报错提醒移除标记。
+ * 满足 when 时预期用例因指定的断言而失败：
+ * - 用例通过了，说明问题已修复，会报错提醒移除标记
+ * - 因为其他原因失败，说明有新的问题，原样抛出错误
  */
-export const testKnownIssue = (when: boolean, issue: string, name: string, fn: () => any) => {
+export const testKnownIssue = ({ when, issue, expected, received }: KnownIssue, name: string, fn: () => any) => {
   if (!when) {
     test(name, fn);
     return;
   }
   test(`${name} [known issue: ${issue}]`, async () => {
-    let failed = false;
     try {
       await fn();
     } catch (e) {
-      failed = true;
+      const { matcherResult } = e as any;
+      if (matcherResult && Object.is(matcherResult.expected, expected) && Object.is(matcherResult.actual, received)) return;
+      throw e;
     }
-    if (!failed) throw new Error(`${issue} 在当前环境下已修复，请移除 testKnownIssue 标记`);
+    throw new Error(`${issue} 在当前环境下已修复，请移除 testKnownIssue 标记`);
   });
 };
 
