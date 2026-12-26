@@ -1,4 +1,4 @@
-import { act, renderHook } from "@testing-library/react-hooks";
+import { act, renderHook } from "../utils/react";
 import { useState } from 'react';
 import glue from '../../src/core/glue';
 import useDerivedState from '../../src/hooks/useDerivedState';

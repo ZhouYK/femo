@@ -1,5 +1,5 @@
 import useIndividualModel from "../../src/hooks/useIndividualModel";
-import {act, renderHook} from "@testing-library/react-hooks";
+import {act, renderHook} from "../utils/react";
 import { useCallback, useRef, useState } from "react";
 
 

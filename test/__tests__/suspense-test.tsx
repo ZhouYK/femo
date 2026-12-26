@@ -1,28 +1,16 @@
-import '@testing-library/jest-dom';
 import React from 'react';
-import { render, screen, fireEvent } from '@testing-library/react';
 import SuspenseTest from '../components/SuspenseTest';
-
-const originalError = console.error
-beforeAll(() => {
-  console.error = (...args) => {
-    if (/Warning.*not wrapped in act/.test(args[0])) {
-      return
-    }
-    originalError.call(console, ...args)
-  }
-})
-
-afterAll(() => {
-  console.error = originalError
-})
+import { act, render } from '../utils/react';
 
 describe('suspense test', () => {
   test('normal test', async () => {
-    render(<SuspenseTest />);
-    expect(screen.queryByText('加载中')).toBeNull();
-    expect(screen.getByText('拉取数据:0'));
-    fireEvent.click(screen.getByText('发起请求'));
-    expect(screen.getByText('加载中'));
+    const { container, unmount } = render(<SuspenseTest />);
+    expect(container.textContent).not.toContain('加载中');
+    expect(container.textContent).toContain('拉取数据:0');
+    act(() => {
+      container.querySelector('button')?.click();
+    });
+    expect(container.textContent).toContain('加载中');
+    unmount();
   })
 })

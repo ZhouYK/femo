@@ -1,4 +1,4 @@
-import { renderHook, act } from '@testing-library/react-hooks';
+import { renderHook, act } from '../utils/react';
 import { gluer, useBatchDerivedModel, useModel } from '../../src/index';
 
 describe('useBatchDerivedStateToModel test', () => {
