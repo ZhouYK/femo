@@ -50,21 +50,5 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx tsc --noEmit -p .
-      # prebuild 会先运行一遍测试并生成覆盖率
+      # prebuild 会先运行一遍测试
       - run: npm run build
-      # token 只传给需要它的步骤，避免安装脚本、测试和构建工具读取到
-      - name: Check codecov token
-        id: codecov
-        env:
-          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
-        run: |
-          if [ -n "$CODECOV_TOKEN" ]; then
-            echo "configured=true" >> "$GITHUB_OUTPUT"
-          fi
-      # 没有配置 CODECOV_TOKEN 时跳过上传。第三方 action 固定到 commit，避免标签被改动
-      - name: Upload coverage
-        if: steps.codecov.outputs.configured == 'true'
-        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          directory: coverage
