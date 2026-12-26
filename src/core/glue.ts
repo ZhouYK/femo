@@ -136,80 +136,86 @@ function glue(...args: any[]) {
   // mutedCallback：不执的回调
   const updateFn = (data: any, silent: boolean, mutedCallback: Callback) => {
     if (!silent) {
+      // 更新可能是嵌套的（在其他 model 的回调里触发），结束时需要恢复成外层的上下文，而不是直接清空
+      const outerRacePromiseContext = runtimeVar.runtimeRacePromiseContext;
       runtimeVar.runtimeRacePromiseContext = underModelCallbackContext;
-      // 需要根据更新类型来判断，是否执行相应的 callback
-      let updateType: any;
-      let callbackIds: any;
-      if (runtimeVar.runtimeUpdateOrigin) {
-        updateType = runtimeVar.runtimeUpdateOrigin.updateType;
-        callbackIds = runtimeVar.runtimeUpdateOrigin.callbackIds;
-        // 在当前 model 的回调里将 callbackIds 置为空数组。这样就能保证，只有第一层 model 才能拿得到 callbackIds
-        // 再往后的嵌套更新的 model 拿不到 callbackIds，因为这 callbackIds 本来就不是后面嵌套的 model 绑定的
-        // 后面嵌套的 model 如果走了 useModel 的更新，则能拿到自己的; 如果没有走，则 callbackIds 会一直为空
-        runtimeVar.runtimeUpdateOrigin = {
-          updateType,
-          callbackIds: [],
-        };
-      }
+      // 回调可能抛错，放在 finally 里保证上下文一定会恢复
+      try {
+        // 需要根据更新类型来判断，是否执行相应的 callback
+        let updateType: any;
+        let callbackIds: any;
+        if (runtimeVar.runtimeUpdateOrigin) {
+          updateType = runtimeVar.runtimeUpdateOrigin.updateType;
+          callbackIds = runtimeVar.runtimeUpdateOrigin.callbackIds;
+          // 在当前 model 的回调里将 callbackIds 置为空数组。这样就能保证，只有第一层 model 才能拿得到 callbackIds
+          // 再往后的嵌套更新的 model 拿不到 callbackIds，因为这 callbackIds 本来就不是后面嵌套的 model 绑定的
+          // 后面嵌套的 model 如果走了 useModel 的更新，则能拿到自己的; 如果没有走，则 callbackIds 会一直为空
+          runtimeVar.runtimeUpdateOrigin = {
+            updateType,
+            callbackIds: [],
+          };
+        }
 
-      const isInvalidCallback = (caba: Callback) => {
+        const isInvalidCallback = (caba: Callback) => {
 
-        const isBoundByUM = isBoundByUseModel(caba.__bind_type);
-        // 不管变更来自哪里，useModel 或者 model 本身，不是被 useModel 绑定的 callback 都会执行
-        // 那么不能执行的只看被 useModel 绑定的
-        return isBoundByUM && (!callbackIds?.length || callbackIds.indexOf(caba.__id as number) === -1);
-      }
+          const isBoundByUM = isBoundByUseModel(caba.__bind_type);
+          // 不管变更来自哪里，useModel 或者 model 本身，不是被 useModel 绑定的 callback 都会执行
+          // 那么不能执行的只看被 useModel 绑定的
+          return isBoundByUM && (!callbackIds?.length || callbackIds.indexOf(caba.__id as number) === -1);
+        }
 
-      const onUpdateListenTypeCallback: Callback[] = [];
-      const cbs = modelToCallbacksMap.get(fn) as Set<Callback>;
-      if (!(Object.is(data, glueState))) {
-        glueState = data;
-        cbs?.forEach((callback) => {
-          if (callback !== mutedCallback) {
-            if (callbackToModelsMap.has(callback)) {
-              if (isInvalidCallback(callback)) return;
-              if (isOnUpdateListenTypeCallback(callback)) {
-                onUpdateListenTypeCallback.push(callback);
-                return;
+        const onUpdateListenTypeCallback: Callback[] = [];
+        const cbs = modelToCallbacksMap.get(fn) as Set<Callback>;
+        if (!(Object.is(data, glueState))) {
+          glueState = data;
+          cbs?.forEach((callback) => {
+            if (callback !== mutedCallback) {
+              if (callbackToModelsMap.has(callback)) {
+                if (isInvalidCallback(callback)) return;
+                if (isOnUpdateListenTypeCallback(callback)) {
+                  onUpdateListenTypeCallback.push(callback);
+                  return;
+                }
+
+                const mods = callbackToModelsMap.get(callback) as Set<FemoModel<any>>;
+                // mods里面不管有没有当前model都去执行callback
+                // 这里可能出现callback对应的mods中没有当前model，什么情况下会出现这种情况？
+                // 当同一个callback被绑定到不同的模型依赖数组上时，callback对应的模型依赖数组总以最后一个绑定的模型依赖数组为准。
+                /**
+                 * const callback = (dataArr, state) => {};
+                 * model_a.watch([model_b, model_c], callback);
+                 * model_d.watch([model_e, model_f], callback);
+                 * 当model_e变化时，callback会执行，注入callback的dataArr会是[model_e, model_f];
+                 * 当model_b变化时，callback也会执行，但此时注入callback的dataArr会是[model_e, model_f]。
+                 */
+
+                const values = Array.from(mods).reduce((pre, cur) => {
+                  return [...pre, cur()];
+                }, [] as any);
+                callback(...values);
               }
-
-              const mods = callbackToModelsMap.get(callback) as Set<FemoModel<any>>;
-              // mods里面不管有没有当前model都去执行callback
-              // 这里可能出现callback对应的mods中没有当前model，什么情况下会出现这种情况？
-              // 当同一个callback被绑定到不同的模型依赖数组上时，callback对应的模型依赖数组总以最后一个绑定的模型依赖数组为准。
-              /**
-               * const callback = (dataArr, state) => {};
-               * model_a.watch([model_b, model_c], callback);
-               * model_d.watch([model_e, model_f], callback);
-               * 当model_e变化时，callback会执行，注入callback的dataArr会是[model_e, model_f];
-               * 当model_b变化时，callback也会执行，但此时注入callback的dataArr会是[model_e, model_f]。
-               */
-
-              const values = Array.from(mods).reduce((pre, cur) => {
-                return [...pre, cur()];
-              }, [] as any);
-              callback(...values);
             }
-          }
-        });
-      }
-      // 如果有值，则表示上面已经处理过了，直接执行就好
-      if (onUpdateListenTypeCallback.length) {
-        onUpdateListenTypeCallback.forEach((callback) => {
-          callback(glueState);
-        })
-      } else {
-        // 如果没有，则要自己筛选
-        cbs?.forEach((callback) => {
-          if (callback !== mutedCallback) {
-            if (isOnUpdateListenTypeCallback(callback)) {
-              if (isInvalidCallback(callback)) return;
-              callback(glueState);
+          });
+        }
+        // 如果有值，则表示上面已经处理过了，直接执行就好
+        if (onUpdateListenTypeCallback.length) {
+          onUpdateListenTypeCallback.forEach((callback) => {
+            callback(glueState);
+          })
+        } else {
+          // 如果没有，则要自己筛选
+          cbs?.forEach((callback) => {
+            if (callback !== mutedCallback) {
+              if (isOnUpdateListenTypeCallback(callback)) {
+                if (isInvalidCallback(callback)) return;
+                callback(glueState);
+              }
             }
-          }
-        })
+          })
+        }
+      } finally {
+        runtimeVar.runtimeRacePromiseContext = outerRacePromiseContext;
       }
-      runtimeVar.runtimeRacePromiseContext = '';
     } else if (!(Object.is(data, glueState))) {
         glueState = data;
     }
@@ -341,13 +347,16 @@ function glue(...args: any[]) {
           runtimeVar.runtimeRacePromisesCollectedSet = forAsyncRuntimeRacePromisesCollectedSet;
           runtimeVar.runtimeBeginOriginId = forAsyncRuntimeBeginOriginId;
         }
-        updateFn(tmpData, silent, mutedCallback);
-        if (!silent) {
-          // 每次异步回调都相当于是一个开始，所以需要在异步回调执行完成时将依赖清空
-          runtimeVar.runtimeDepsModelCollectedMap.clear();
-          runtimeVar.runtimeUpdateOrigin = null;
-          runtimeVar.runtimeRacePromisesCollectedSet = null;
-          runtimeVar.runtimeBeginOriginId = null;
+        try {
+          updateFn(tmpData, silent, mutedCallback);
+        } finally {
+          if (!silent) {
+            // 每次异步回调都相当于是一个开始，所以需要在异步回调执行完成时将依赖清空
+            runtimeVar.runtimeDepsModelCollectedMap.clear();
+            runtimeVar.runtimeUpdateOrigin = null;
+            runtimeVar.runtimeRacePromisesCollectedSet = null;
+            runtimeVar.runtimeBeginOriginId = null;
+          }
         }
         return tmpData;
       });
@@ -365,8 +374,12 @@ function glue(...args: any[]) {
       finalTempResult = mergeCurToPre([glueState, tempResult]);
     }
 
-    updateFn(finalTempResult, silent, mutedCallback);
-    deleteSelf();
+    try {
+      updateFn(finalTempResult, silent, mutedCallback);
+    } finally {
+      // 回调抛错时也要删掉自己，否则后续更新会被误判为循环更新而忽略
+      deleteSelf();
+    }
     // 返回函数处理结果
     return finalTempResult;
   }
@@ -450,7 +463,14 @@ function glue(...args: any[]) {
     if (realValueIsAsync) {
       tmp = fn(realValue, defaultReducer, mutedCallback);
     } else {
-      fn(realValue, defaultReducer, mutedCallback);
+      try {
+        fn(realValue, defaultReducer, mutedCallback);
+      } catch (e) {
+        // 回调抛错时数据已经更新，仍然需要让之前未完成的 promise 失效
+        runtimeVar.runtimeBeginOriginId = null;
+        rq.push(realValue, runtimeVar.runtimePromiseDeprecatedFlag);
+        throw e;
+      }
     }
     // 如果是在回调上下文中执行的 model.race，说明当前 model 是其他 model.race 回调的一环，需要添加到 runtimeRacePromisesCollectedSet 中去
     if (iumcc && realValueIsAsync) {

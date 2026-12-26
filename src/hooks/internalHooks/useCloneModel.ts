@@ -26,9 +26,11 @@ import { isAsync, isModel } from '../../tools';
 
 export const runtimePromiseDeprecatedVarAssignment = <P>(callback: () => Promise<P>, flag: ErrorFlag) => {
   runtimeVar.runtimePromiseDeprecatedFlag = flag;
-  const result = callback();
-  runtimeVar.runtimePromiseDeprecatedFlag = promiseDeprecated;
-  return result;
+  try {
+    return callback();
+  } finally {
+    runtimeVar.runtimePromiseDeprecatedFlag = promiseDeprecated;
+  }
 }
 
 export const isDeprecatedBySelf = (err: any, p: RacePromise, flags: ErrorFlag[]) => {

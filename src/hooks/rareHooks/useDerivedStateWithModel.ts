@@ -11,6 +11,8 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   const noticeChangeRef = useRef<S>(model());
 
   const unsubCallbackRef = useRef<() => void>();
+  // 解除订阅时 model 的值，用于重新订阅时判断期间是否有变更
+  const stateWhenUnsubRef = useRef<S>();
 
   const keepSilentRef = useRef(keepSilent);
   keepSilentRef.current = keepSilent;
@@ -33,6 +35,23 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   }
   modelRef.current = model;
 
+  useEffect(() => {
+    // effect 可能会重复执行（比如 StrictMode、Activity），如果订阅已经在 cleanup 中解除，则需要重新订阅
+    if (!unsubCallbackRef.current) {
+      const currentModel = modelRef.current as FemoModel<S>;
+      unsubCallbackRef.current = subscribe([currentModel], subscribeCallback, false, true);
+      const s = currentModel();
+      // 补上解除订阅期间的变更
+      if (!Object.is(s, stateWhenUnsubRef.current)) {
+        subscribeCallback(s);
+      }
+    }
+    return () => {
+      unsubCallbackRef.current?.();
+      unsubCallbackRef.current = undefined;
+      stateWhenUnsubRef.current = modelRef.current?.();
+    };
+  }, []);
 
   const updateState = useCallback((s: S, silent = true) => {
     // silent 是控制 deps 中 model 的变更刷新的

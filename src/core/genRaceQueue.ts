@@ -74,6 +74,8 @@ const genRaceQueue = (deprecatedError?: ErrorFlag): RaceQueueObj => {
     replace: (...args: any[]) => {
       const [p, by] = args;
       const index = (raceQueue || [])?.indexOf(p);
+      // 普通的异步更新不在队列里。splice(-1, 1) 会误删队尾元素，所以找不到时不处理
+      if (index === -1) return;
       if (args.length === 1) {
         raceQueue?.splice(index, 1);
         return;
