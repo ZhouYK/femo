@@ -1,4 +1,4 @@
-import { renderHook, act } from '@testing-library/react-hooks';
+import { renderHook, act } from '../utils/react';
 import { useState } from 'react';
 import {  useModel, useLocalService, gluer, useIndividualModel } from '../../src';
 

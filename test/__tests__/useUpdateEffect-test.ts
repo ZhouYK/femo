@@ -1,4 +1,4 @@
-import { act, renderHook } from '@testing-library/react-hooks';
+import { act, renderHook } from '../utils/react';
 import { useState } from 'react';
 import useUpdateEffect from '../../src/hooks/useUpdateEffect';
 

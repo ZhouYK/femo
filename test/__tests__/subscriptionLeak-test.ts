@@ -1,4 +1,4 @@
-import { act, renderHook } from '@testing-library/react-hooks';
+import { act, renderHook } from '../utils/react';
 import glue from '../../src/core/glue';
 import { callbackToModelsMap, modelToCallbacksMap } from '../../src/core/unsubscribe';
 import useDerivedStateWithModel from '../../src/hooks/rareHooks/useDerivedStateWithModel';
