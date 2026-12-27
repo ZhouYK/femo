@@ -3,19 +3,24 @@
 [![NPM version](https://img.shields.io/npm/v/femo.svg?style=flat)](https://www.npmjs.com/package/femo)
 [![NPM downloads](http://img.shields.io/npm/dm/femo.svg?style=flat)](https://www.npmjs.com/package/femo)
 ![package size](https://img.shields.io/bundlephobia/minzip/femo.svg?style=flat)
-![license](https://img.shields.io/github/license/ZhouYK/glue-redux.svg)
+![license](https://img.shields.io/github/license/ZhouYK/femo.svg)
 # femo
 
 *拒绝反直觉，直观地管理数据*
 
-## 当前版本是2.x.x版本，1.x.x版本请点击<a href="https://github.com/ZhouYK/femo/tree/v1.15.14">查看</a>    
+当前文档对应 3.x 版本，每个版本的变更见[更新日志](https://github.com/ZhouYK/femo/blob/master/CHANGELOG.md)。旧版本文档：[2.x](https://github.com/ZhouYK/femo/tree/v2.12.1)、[1.x](https://github.com/ZhouYK/femo/tree/v1.15.14)
+
 ## 安装 [![NPM version](https://img.shields.io/npm/v/femo.svg?style=flat)](https://www.npmjs.com/package/femo)
 
 ```bash
 npm i femo
-or
+# 或者
 yarn add femo
 ```
+
+需要 React 16.8 及以上版本，目前在 React 17、18、19 下进行自动化测试。
+
+> ⚠️ 暂不建议在服务端渲染（SSR）中使用 femo 的 hook，会造成内存泄漏，详见<a href="#ssr">服务端渲染</a>。
 
 ---
 ## 在react中使用
@@ -84,8 +89,9 @@ import { glue, subscribe } from 'femo';
 const name = glue('初始名字');
 
 const unsubscribe = subscribe([name], (nameData) => { console.log(nameData) });
+// 订阅时会立即执行一次，打印 初始名字
 name('张胜男');
-// 会打印 张胜男
+// 打印 张胜男
 
 // 取消监听。调用返回的函数即可
 unsubscribe();
@@ -116,7 +122,12 @@ import { glue } from 'femo';
 const name = glue('初始名字');
 
 ```
-节点数据可以使任意类型。一旦定义，节点的数据类型就确定了，后续不能改变。数据类型不变性只是用了typescript的类型做约束，请遵守这一约束，让数据更清晰和可预测。
+节点数据可以是任意类型。一旦定义，节点的数据类型就确定了，后续不能改变。数据类型不变性只是用了typescript的类型做约束，请遵守这一约束，让数据更清晰和可预测。
+
+如果初始值是函数，需要作为第二个参数传入，否则会被当作 reducer：
+```js
+const formatter = glue(null, (value) => `${value}`);
+```
 
 #### 数据更新：
 ```js
@@ -143,7 +154,9 @@ const name = glue('初始名字');
     return '王二';
   });
 ```
-当入参是异步函数的时候，数据节点会异步地去更新数据。
+当入参是异步函数或者 promise 的时候，数据节点会异步地去更新数据，并返回 promise。
+
+> ⚠️ 直接调用节点进行的异步更新<strong>不处理竞争</strong>：谁后完成，就以谁的数据为准，先发出的请求如果后返回，会覆盖新的数据。需要竞争保护时，请使用 <a href="#race">race</a>。
 
 ### <span id="subscribe">subscribe</span>
 > 订阅数据节点
@@ -155,14 +168,20 @@ import { glue, subscribe } from 'femo';
 const name = glue('初始名字');
 
 const unsubscribe = subscribe([name], (nameData) => { console.log(nameData) });
+// 订阅时会立即执行一次，打印 初始名字
 name('张胜男');
-// 会打印 张胜男
+// 打印 张胜男
 
 // 取消监听。调用返回的函数即可
 unsubscribe();
 ```
 
-### genRaceQueue
+如果不需要在订阅时立即执行，第三个参数传入 false：
+```js
+subscribe([name], (nameData) => { console.log(nameData) }, false);
+```
+
+### <span id="genRaceQueue">genRaceQueue</span>
 > 数据节点更新出现竞争时，需要确保当前的数据正确。
 
 什么是竞争？
@@ -191,11 +210,11 @@ raceQueue.push(someModel(async (state, data) => { return await fetchRemote() }))
 <strong>数据节点自身也提供了处理竞争的方法<a href="#race">race</a>。很多时候可以通过<a href="#race">race</a>方法来简化上面<a href="#genRaceQueue">genRaceQueue</a>的使用。</strong>
 
 
-### genRegister
+### <span id="genRegister">genRegister</span>
 > 生成模型注册/消费工具。主要是用于解耦直接 import 模型。
 
 ```typescript
-import { FemoModel } from 'femo';
+import { FemoModel, genRegister, glue } from 'femo';
 
 interface GlobalModel {
   name: FemoModel<string>;
@@ -220,7 +239,7 @@ const familyModel = pick('family');
 
 unregister('name');
 unregister('age', age);
-unregister('famliy');
+unregister('family');
 
 // name === nameModel -> true
 // age === ageModel -> true
@@ -246,7 +265,7 @@ const familyModel_1 = usePick('family');
  * pick 获取 key 对应的 model
  * unregister 注销 key ；如果传入了 model，则需要 key 和 model 都匹配才会注销
  * useRegister 注册 key/model 的 hook，无返回。如果传入的 key 或者 model 发生变化，会先注销之前的 key，然后再注册 key；组件卸载时会注销 key
- * usePick 获取 key 赌赢的 model 的 hook
+ * usePick 获取 key 对应的 model 的 hook
  */
 
 ```
@@ -257,8 +276,10 @@ const familyModel_1 = usePick('family');
 
 - <a href="#watch">watch（原来的relyOn）</a>
 - <a href="#onChange">onChange</a>
+- <a href="#onUpdate">onUpdate</a>
 - <a href="#silent">silent</a>
 - <a href="#race">race</a>
+- <a href="#reset">reset</a>
 - <a href="#config">config</a>
 
 ### <span id="watch">watch</span>
@@ -296,20 +317,20 @@ model.watch(models, callback)
 
 watch处理数据依赖更新是单向的。通常情况下适合处理结构上没有嵌套的彼此独立的模型。
 
-需要注意的是，如果是要处理数据的双向依赖，比如：
+如果两个节点互相依赖，更新会在循环处终止，不会无限执行（见<a href="#loop">循环依赖</a>），比如：
 
 ```javascript
 const a = glue('');
 const b = glue('');
-a.watch([b], (list, state) => {
-  // todo
-});
-b.watch([a], (list, state) => {
-  // todo
-})
+a.watch([b], ([bValue], state) => `a:${bValue}`);
+b.watch([a], ([aValue], state) => `b:${aValue}`);
+
+a('1');
+// a() -> '1'，b() -> 'b:1'
+// b 的变化不会再引起 a 更新
 ```
 
-### <span id="#onChange">onChange</span>
+### <span id="onChange">onChange</span>
 
 节点数据发生变化时会执行通过该方法传入的回调函数
 
@@ -329,10 +350,23 @@ unsubscribe();
 
 这个方法用于需要节点主动向外发布数据的场景。
 
+### <span id="onUpdate">onUpdate</span>
+
+用法和 <a href="#onChange">onChange</a> 一样。区别是只要执行了更新就会触发回调，不管数据有没有变化。
+
+```javascript
+const model = glue(1);
+const unsubscribe = model.onUpdate((state) => {
+  console.log(state)
+});
+model(1); // 数据没有变化，onUpdate 会触发，onChange 不会
+unsubscribe();
+```
+
 ### <span id="silent">silent</span>
 > 静默地更新数据节点的内容
 
-该方法和直接使用节点更新内容一样，只是不会进行数据更新的广播，订阅了该数据的回调函数或者组件不会在此次更行中被执行或者重新渲染。
+该方法和直接使用节点更新内容一样，只是不会进行数据更新的广播，订阅了该数据的回调函数或者组件不会在此次更新中被执行或者重新渲染。
 在需要优化组件渲染频率的时候可以考虑使用它。
 
 ### <span id="race">race</span>
@@ -348,6 +382,36 @@ someModel.race(params, async (state, data) => {
 someModel.race(async (state, data) => { return await fetchRemote() })
 ```
 
+p2 发出后，p1 就失效了：p1 的结果不会更新数据，它返回的 promise 会 reject。可以用 isRaceError 区分是被竞争掉了，还是请求真的失败了：
+```js
+import { isRaceError } from 'femo';
+
+someModel.race(fetchRemote()).catch((err) => {
+  if (isRaceError(err)) return; // 被后面的更新取代，通常可以忽略
+  // 处理请求失败
+});
+```
+
+不同更新方式之间的竞争关系：
+
+| 更新方式 | 是否处理竞争 |
+| :---- | :---- |
+| model.race(...) | 是。传入同步数据，也会让之前未完成的 race 失效 |
+| useModel 自动执行的 service、返回的 service、useLocalService 返回的 localService | 是，内部使用的就是 race |
+| model(...)、model.silent(...) | 否。不会让之前未完成的 race 失效，自己也不会被 race 取代 |
+
+所以同一个节点如果需要竞争保护，所有更新都应该使用 race。
+
+### <span id="reset">reset</span>
+> 将节点数据恢复成初始值
+
+```js
+const name = glue('初始名字');
+name('张三');
+name.reset();
+name(); // 初始名字
+```
+
 ### <span id="config">config</span>
 > 节点配置方法
 
@@ -357,20 +421,22 @@ someModel.config({
 })
 ```
 
+使用 merge 时，新数据会浅合并到当前数据（只对普通对象生效）；同时进行的多个 race 不会互相取消，结果会按照发出的顺序合并。
+
 
 ## 搭配React
 
-### <span href="#react-hook">react hook</a>
+### <span id="react-hook">react hook</span>
 
 - <a href="#useModel">useModel</a>
-- <a href="#useIndividualModel">(废弃)~~useIndividualModel~~</a> 请使用 useModel 代替
 - <a href="#useDerivedState">useDerivedState</a>
 - <a href="#useDerivedModel">useDerivedModel</a>
 - <a href="#useBatchDerivedModel">useBatchDerivedModel</a>
-- <a href="#useUpdateEffect">(废弃)~~useLight~~</a> 请使用 useSkipOnce 代替
-- <a href="#useUpdateEffect">(废弃)~~useSkipOnce~~</a> 请使用 useUpdateEffect 代替
+- <a href="#useDerivedStateWithModel">useDerivedStateWithModel</a>
 - <a href="#useUpdateEffect">useUpdateEffect</a>
 - <a href="#useLocalService">useLocalService</a>
+
+已废弃的 API 见<a href="#deprecated">废弃的 API</a>。
 
 
 ## <span id="useModel">useModel</span>
@@ -391,13 +457,14 @@ const [state, stateModelWithStatus, { service, loading, successful, error }] = u
 |:---------------------|:-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | state                | 数据                                                                                                                                                                                                                                                                                                                                                                                               |
 | stateModelWithStatus | 数据模型，和入参的 model 不一样，stateModelWithStatus 绑定了 loading、successful、error 等状态，即 stateModelWithStatus 进行异步更新时会改变这些状态                                                                                                                                                                                                                                                                                  |
-| status               | 形如 { service, loading, successful, error }。loading、successful、error 都是异步更新的状态；这里的 service 和 入参 service 在主要功能上是等效的，返回的 service 底层也是调用了入参 service。<br/> 二者的区别在于：<br/> 1. 返回的 service 入参最多只有一个，并且和作为入参的 service 的第二个参数等同（等同的意思是：二者是同一个，并且该参数最终可使用的地方是在作为入参的 service 里面）；<br/> 2. 返回的 service 和 state 以及 loading、successful、error 等状态进行了绑定，返回的 service 进行调用调用会影响到这些状态（其中异步的更新会影响所有状态，同步更新只会影响 state） |
+| status               | 形如 { service, loading, successful, error }。loading、successful、error 都是异步更新的状态；这里的 service 和 入参 service 在主要功能上是等效的，返回的 service 底层也是调用了入参 service。<br/> 二者的区别在于：<br/> 1. 返回的 service 入参最多只有一个，并且和作为入参的 service 的第二个参数等同（等同的意思是：二者是同一个，并且该参数最终可使用的地方是在作为入参的 service 里面）；<br/> 2. 返回的 service 和 state 以及 loading、successful、error 等状态进行了绑定，返回的 service 进行调用会影响到这些状态（异步更新时会依次变化；同步更新时 loading、successful 会重置为 false，error 会被清空） |
 
 ```typescript
 
 interface List {
   page: number;
   size: number;
+  total: number;
   list: any[];
 }
 // 定义一个节点
@@ -436,64 +503,6 @@ const onClick = () => {
 
 ```
 
-## (废弃)~~<span id="useIndividualModel">useIndividualModel</span>~~ (请使用 useModel 代替)
-> 和useModel类似，只是不再依赖外部传入model，而是内部生成一个跟随组件生命周期的model。
-
-
- const [state, stateModelWithStatus, { service, loading, successful, error }] = useIndividualModel(initState, service, deps, options)
-
-| 入参                                 | 含义                                                                             |
-|:-----------------------------------|:-------------------------------------------------------------------------------|
-| initState(必传)                      | 可为函数， S / () => S                                                              |
-| service(可选)                        | 用于更新model的函数，形如 (state: S, params?: any, index?: number[]) => S / Promise\<S>; |
-| deps(可选)                           | 依赖数组，更新会驱动service更新model                                                       |
-| <a href="#options">options(可选)</a> | 一些配置                                                                           |
-
-
-| 返回                   | 含义                                                                                                                                                                                                                                                                                                                                                                                               |
-|:---------------------|:-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| state                | 数据                                                                                                                                                                                                                                                                                                                                                                                               |
-| stateModelWithStatus | 数据模型，能改变 state 的值。stateModelWithStatus 绑定了 loading、successful、error 等状态，即 stateModelWithStatus 进行异步更新时会改变这些状态                                                                                                                                                                                                                                                            |
-| status               | 形如 { service, loading, successful, error }。loading、successful、error 都是异步更新的状态；这里的 service 和 入参 service 在主要功能上是等效的，返回的 service 底层也是调用了入参 service。<br/> 二者的区别在于：<br/> 1. 返回的 service 入参最多只有一个，并且和作为入参的 service 的第二个参数等同（等同的意思是：二者是同一个，并且该参数最终可使用的地方是在作为入参的 service 里面）；<br/> 2. 返回的 service 和 state 以及 loading、successful、error 等状态进行了绑定，返回的 service 进行调用调用会影响到这些状态（其中异步的更新会影响所有状态，同步更新只会影响 state） |
-
-```typescript
-const [query] = useState({
-  pageIndex: 1,
-  pageSize: 20,
-});
-
-const getList = (state, params, index) => {
-  console.log('state', state);
-  console.log('params', params);
-  console.log('index', index);
-  // 除了query作为入参来源，还可进行手动传入入参 params
-  // 整合 query 和 params 可以根据场景来，这里做了简单的覆盖合并
-  return get('/api/list', {
-    ...query,
-    ...params,
-  }).then((res) => res.data);
-};
-
-// 监听 query 变化更新 listData
-const [listData, listModelWithStatus, { service, loading, successful, error }] = useIndividualModel({
-  page: 1,
-  size: 20,
-  list: [],
-}, getList, [query], {
-  suspense: {
-    key: 'list',
-  }
-});
-
-// 需要手动触发更新 listData
-const onClick = () => {
-  service({
-    pageIndex: 2
-  })
-}
-
-```
-
 ## 处理衍生数据
 
 ### 比较逻辑由hook处理，类似useEffect
@@ -511,7 +520,7 @@ useDerivedState(callback, deps) // 此时callback充当initState，并且承担�
 | initState | S \ () => S                               |
 | callback  | (state: S) => S。更新model的函数，还可以充当initState |
 | deps      | 依赖数组                                      |
-```javascript
+```typescript
 const { count } = props;
 
 const [value, valueModelWithStatus, { loading, successful, error }] = useDerivedState(count, (s: number) => count, [count]);
@@ -550,13 +559,45 @@ const [value, valueModelWithStatus, {  loading, successful, error }] = useDerive
 ### <span id="useBatchDerivedModel">useBatchDerivedModel</span>
 > useDerivedModel只能处理单一的衍生来源，useBatchDerivedModel则可以处理任意多衍生来源
 
-useBatchDerivedModel(initState, {
-    source: source_1,
-    callback: (nextSource, prevSource, state, )
-})
+useBatchDerivedModel(initState, ...derivedSpace)
+
+| 入参           | 含义                                                    |
+|:-------------|:------------------------------------------------------|
+| initState    | 初始值，形如: S \ () => S                                   |
+| derivedSpace | 任意多个 { source, callback }，会按顺序执行，前一个的结果会作为后一个的 state |
+
+callback 形如：(nextSource, prevSource, state, previousStatus) => S。前三个参数和 useDerivedModel 一致；previousStatus 是前一个来源的信息 { source, prev, stateChanged }，其中 stateChanged 表示前一个 callback 有没有改变 state。第一个 callback 没有 previousStatus。
+
+```javascript
+const [value, valueModelWithStatus] = useBatchDerivedModel(0, {
+  source: props.value,
+  callback: (nextSource, prevSource, state) => (nextSource !== prevSource ? nextSource : state),
+}, {
+  source: props.max,
+  // 这里的 state 是上一个 callback 的结果
+  callback: (nextSource, prevSource, state) => Math.min(state, nextSource),
+});
+```
+
+### <span id="useDerivedStateWithModel">useDerivedStateWithModel</span>
+> 和 useDerivedState 类似，区别是使用外部传入的 model，而不是在内部生成
+
+const [state] = useDerivedStateWithModel(model, callback, deps, callWhenInitial);
+
+callWhenInitial 默认为 true，表示首次渲染时就执行 callback；设置为 false，则只在 deps 变化后执行。
+
+```javascript
+const total = glue(0);
+
+const Cart = ({ price, count }) => {
+  const [value] = useDerivedStateWithModel(total, () => price * count, [price, count]);
+  return <span>{ value }</span>;
+};
+```
 
 ### <span id="useUpdateEffect">useUpdateEffect</span>
-> ⚠️ 首次挂载并不会执行 callback，首次之后如果 deps 变了就会执行
+> ⚠️ 首次挂载并不会执行 callback，首次之后如果 deps 变了就会执行。<br/>
+> callback 是在组件渲染过程中同步执行的，这一点和 useEffect 不同；callback 的返回值会被忽略，不支持返回清理函数。
 
 useUpdateEffect(callback, deps);
 
@@ -578,21 +619,21 @@ useUpdateEffect(() => {
 ```
 
 ### <span id="useLocalService">useLocalService</span>
-> 对 useModel 和 useIndividualModel 返回的 service 进行本地封装（本地是指以组件为单位）
+> 对 useModel 返回的 service 进行本地封装（本地是指以组件为单位）
 
-进行本地封装的目的是：拥有本地的异步状态 loading、successful、error 等，数据和请求还是共享的。因为有时我们需要一个请求在多个地方发送，并且这多个地方数据也是共享同一份，但是这些地方又有自己的loading等状态。
+进行本地封装的目的是：拥有本地的异步状态 loading、successful，数据和请求还是共享的。因为有时我们需要一个请求在多个地方发送，并且这多个地方数据也是共享同一份，但是这些地方又有自己的loading等状态。
 
-const [localService, { loading, successful, error }] = useLocalService(service, { bubble: false });
+const [localService, { loading, successful }] = useLocalService(service, { bubble: false });
 
 | 入参          | 含义                                                                                                                                                                                                  |
 |:------------|:----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| service（必选） | 由 useModel 或者 useIndividualModel 返回的 service                                                                                                                                                        |
-| options（可选） | 形如 { bubble: boolean }，目前就一个属性 bubble。bubble 为 false(默认值) 表示只在当前组件产生异步状态的变化（loading、successful、error 等）；bubble 为 true，则表示除了当前组件的异步状态变化之外，传入的 service 所在的 useModel 或者 useIndividualModel 的异步状态也会同步变化 |
+| service（必选） | 由 useModel 返回的 service |
+| options（可选） | 形如 { bubble: boolean }，目前就一个属性 bubble。bubble 为 false(默认值) 表示只在当前组件产生异步状态的变化（loading、successful）；bubble 为 true，则表示除了当前组件的异步状态变化之外，传入的 service 所在的 useModel 的异步状态也会同步变化 |
 
 | 返回           | 含义                                                      |
 |:-------------|:--------------------------------------------------------|
 | localService | 对入参 service 进行了一层包装。localService 的入参和返回都和传入的 service 一致 |
-| status       | 形如 { loading， successful, error }                       |
+| status       | 形如 { loading, successful }。目前不包含 error，需要错误信息时可以从 localService 返回的 promise 中获取 |
 
 ```tsx
 const LoadMore = (props) => {
@@ -630,7 +671,7 @@ const List = () => {
   };
 
   // 监听 query 变化更新 listData
-  const [listData, listModelWithStatus, { service, loading, successful, error }] = useIndividualModel({
+  const [listData, listModelWithStatus, { service, loading, successful, error }] = useModel({
     page: 1,
     size: 20,
     list: [],
@@ -641,7 +682,7 @@ const List = () => {
   });
   return (
     <section>
-      <Table dataSource={listData} />
+      <Table dataSource={listData.list} />
       <LoadMore service={service} />
     </section>
   )
@@ -649,26 +690,40 @@ const List = () => {
 
 ```
 
-### <span href="#HOC">HOC</a>
+### <span id="HOC">HOC</span>
 
 - <a href="#Inject">Inject</a>
 
-### <span id="Inject">Inject</a>
+### <span id="Inject">Inject</span>
 
 Inject会向组件注入一些属性：
 
 | 属性名 | 含义 |
 | :----  | :----  |
-| suspenseKeys | 一组唯一的key。类型为string[]。用于<a href="#options">options</a>中的suspenseKey，保证suspenseKey的唯一性。 |
+| suspenseKeys | 一组唯一的key。类型为string[]。用于<a href="#options">options</a>中的 suspense.key，保证 key 的唯一性。 |
+
+```jsx
+import { Inject, useModel } from 'femo';
+
+const List = ({ suspenseKeys }) => {
+  const [list] = useModel([], getList, [], {
+    suspense: { key: suspenseKeys[0] },
+  });
+  return <Table dataSource={list} />;
+};
+
+// 参数是需要的 key 的数量，默认为 1
+export default Inject(List)(1);
+```
 
 ## 补充说明
 
-### <span id='options'>options</a>
+### <span id="options">options</span>
 
 #### suspense
 ```typescript
 export interface SuspenseOptions {
-  key: string; // 等同于suspenseKey，唯一，一旦确定就不要变动，否则会有意外
+  key: string; // 唯一，一旦确定就不要变动，否则会有意外
   persist?: boolean; // 默认false。false：只在第一次渲染时使用suspense能力；true：一直使用suspense能力
 }
 ```
@@ -688,15 +743,19 @@ export interface SuspenseOptions {
 
 #### control
 
-> GlueReturn<{ loading: boolean; successful: boolean; error?: any; key?: string; data?: any; }>
+> FemoModel<{ loading: boolean; successful: boolean; error?: any; key?: string; data?: any; }>
 
 
-必须是由glue定义的model。用来控制 useModel 和 useIndividualModel 返回的status，以及在首次组件渲染禁止调用service。
+必须是由glue定义的model。用来控制 useModel 返回的status，以及在首次组件渲染禁止调用service。
 
 其中key是control的标识，消费control的业务代码可以根据key值来决定是否使用control的数据和状态。
 
-需要说明的是：如果传入了control model，组件首次渲染时不会调用service；control model会一直控制useModel和useIndividualModel
-返回的status，直到调用service进行了一次异步更新(注意是异步更新，同步更新不会解除control model的控制)。
+需要说明的是：如果传入了control model，组件首次渲染时不会调用service；control model会一直控制useModel返回的status，直到出现下面任意一种更新：
+- 执行了 service（不管返回的是同步还是异步数据，包括 deps 变化引起的自动执行）
+- 调用了 stateModelWithStatus.race
+- 调用 stateModelWithStatus 进行了异步更新
+
+调用 stateModelWithStatus 进行同步更新，不会解除 control model 的控制。
 
 #### autoLoad
 bool 类型，默认为 true；如果设置为 false，service 不会自动执行
@@ -707,10 +766,33 @@ const [state] = useModel(initState, service, deps, {
 })
 ```
 
-### 循环依赖
+### <span id="loop">循环依赖</span>
 
 一旦发现在模型的调用链中出现了循环，会在那个点终止，在代码层面表现为直接返回。终止点不会执行更新逻辑，终止以前的调用不受影响。
 模型在异步回调函数中的每一次调用都会被视为一次调用链的起始。也就是在说异步回调进行模型调用更新，不会记录之前的调用栈。
+
+### <span id="ssr">服务端渲染（SSR）</span>
+
+当前版本的 hook 会在渲染过程中订阅 model，在组件卸载时解除订阅。服务端渲染只执行渲染，没有卸载，因此<strong>每次渲染都会残留订阅，内存会持续增长</strong>。受影响的 hook 有 useModel、useDerivedState、useDerivedModel、useBatchDerivedModel、useDerivedStateWithModel，以及 genRegister 返回的 useRegister。不管 model 是在组件外定义的，还是在组件内生成的，都会残留。
+
+在修复之前（[#75](https://github.com/ZhouYK/femo/issues/75)），建议：
+- 只在浏览器中渲染使用了这些 hook 的组件
+- 在服务端读取数据时，直接调用 model()，不要使用 hook
+
+另外，定义在模块中的 model 在服务端会被所有请求共享，不要用它存放用户相关的数据。
+
+### <span id="deprecated">废弃的 API</span>
+
+下面的 API 目前仍然可以使用，但不建议在新代码中使用：
+
+| 废弃的 API | 替代方案 |
+| :---- | :---- |
+| <span id="useIndividualModel">useIndividualModel</span> | <a href="#useModel">useModel</a>，参数和返回一致，直接替换即可 |
+| useLight、useSkipOnce | <a href="#useUpdateEffect">useUpdateEffect</a>，参数一致，直接替换即可 |
+| gluer | <a href="#glue">glue</a>，参数和返回一致，直接替换即可 |
+| options.suspenseKey | <a href="#options">options.suspense.key</a> |
+| 类型 GluerReturn | FemoModel |
+| 类型 GluerReturnFn | GlueReturnFn |
 
 
 ## 类型支持
