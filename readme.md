@@ -773,7 +773,7 @@ const [state] = useModel(initState, service, deps, {
 
 ### <span id="ssr">服务端渲染（SSR）</span>
 
-从 3.4.0 开始，hook 在服务端不再订阅 model，服务端渲染不会再残留订阅（3.3.x 及更早的版本每次渲染都会残留，造成内存泄漏）。
+hook 会在渲染时订阅 model，服务端渲染没有卸载，所以没有挂载的订阅会在约 10 秒后自动解除，不会一直残留（3.3.3 及更早的版本每次渲染都会残留，造成内存泄漏）。如果请求超过 10 秒才完成，对应的 onChange、onUpdate 不会执行。
 
 但是 femo 还不支持按请求隔离数据，在服务端使用时需要注意：
 - <strong>不要使用 suspense.key（包括已废弃的 suspenseKey）</strong>。请求结果按 key 缓存在模块中，后一个请求可能会得到前一个请求的数据

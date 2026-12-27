@@ -8,49 +8,6 @@ export const callbackCount = {
   num: 0,
 };
 
-// 恢复订阅时使用原来的顺序：effect 是子组件先执行，直接订阅会让子组件先收到通知
-let restoringOrder: number | null = null;
-const orderMap = new WeakMap<Callback, number>();
-export const withOrder = (order: number, fn: () => void) => {
-  const outer = restoringOrder;
-  restoringOrder = order;
-  try {
-    fn();
-  } finally {
-    restoringOrder = outer;
-  }
-};
-
-// 占用一个序号，表示组件在渲染时的先后（父组件先于子组件）
-export const nextOrder = () => {
-  const order = callbackCount.num;
-  callbackCount.num += 1;
-  return order;
-};
-
-const maxOrderMap = new WeakMap<Set<Callback>, number>();
-const unsortedSet = new WeakSet<Set<Callback>>();
-
-// 恢复大量订阅时，逐个插入到原来的位置会很慢。这里只做标记，下次通知之前再统一排序
-const addCallback = (set: Set<Callback>, callback: Callback) => {
-  const order = orderMap.get(callback) as number;
-  const maxOrder = maxOrderMap.get(set) ?? -1;
-  if (order < maxOrder) {
-    unsortedSet.add(set);
-  } else {
-    maxOrderMap.set(set, order);
-  }
-  set.add(callback);
-};
-
-export const sortCallbacks = (set?: Set<Callback>) => {
-  if (!set || !unsortedSet.has(set)) return;
-  unsortedSet.delete(set);
-  const callbacks = Array.from(set).sort((a, b) => (orderMap.get(a) as number) - (orderMap.get(b) as number));
-  set.clear();
-  callbacks.forEach((callback) => set.add(callback));
-};
-
 /**
  *
  * @param deps 监听的model数组
@@ -93,17 +50,20 @@ const subscribe = (deps: FemoModel<any>[], cb: Callback, callWhenSub = true, noC
   const setDeps = copyDeps.length !== 0;
   // 如果传入依赖为空数组，则不建立依赖。只会执行在初始化的时候执行一次回调。
   if (setDeps) {
-    callback.__id = nextOrder();
-    orderMap.set(callback, restoringOrder ?? callback.__id);
+    callback.__id = callbackCount.num;
+    callbackCount.num += 1;
     callback.__bind_type = runtimeVar.runtimeBindType;
     callback.__listen_type = runtimeVar.runtimeListenType;
     // 依赖与函数的映射
     const l = copyDeps.length;
     for (let i = 0; i < l; i += 1) {
       const dep = copyDeps[i];
-      const set = modelToCallbacksMap.get(dep) ?? new Set<Callback>();
-      addCallback(set, callback);
-      modelToCallbacksMap.set(dep, set);
+      if (modelToCallbacksMap.has(dep)) {
+        const set = modelToCallbacksMap.get(dep);
+        set?.add(callback);
+      } else {
+        modelToCallbacksMap.set(dep, new Set([callback]))
+      }
     }
     // 每次绑定都重新设置callback对应的依赖数组
     // 所以如果有两次或两次以上同一callback的设置，对应的model会以最后一次设置的model数组为准

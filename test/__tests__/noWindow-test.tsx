@@ -7,8 +7,12 @@ import * as React from 'react';
 import {
   FemoModel, glue, useDerivedModel, useDerivedState, useDerivedStateWithModel, useModel, useSubscribe,
 } from '../../src';
+import { pendingSet, serverReleaseConfig } from '../../src/core/serverRelease';
+import { callbackToModelsMap } from '../../src/core/unsubscribe';
 
-const wait = (time = 30) => new Promise((resolve) => { setTimeout(resolve, time); });
+// 比用例中等待的时间短，确认挂载后的订阅不会被解除
+serverReleaseConfig.timeout = 20;
+const wait = (time = 50) => new Promise((resolve) => { setTimeout(resolve, time); });
 
 describe('commit without window', () => {
   let mount: (element: React.ReactElement) => { container: any; unmount: () => void };
@@ -37,6 +41,10 @@ describe('commit without window', () => {
     };
   });
   afterAll(() => { jest.restoreAllMocks(); });
+  afterEach(() => {
+    expect(pendingSet.size).toBe(0);
+    expect(callbackToModelsMap.size).toBe(0);
+  });
 
   test.each<[string, (model: FemoModel<number>) => any]>([
     ['useModel', (model) => useModel(model)[0]],
@@ -94,11 +102,13 @@ describe('commit without window', () => {
     const model = glue(list);
     const Item = ({ id }: { id: number }) => <>{(useModel(model)[0].find((item) => item.id === id) as typeof list[0]).name}</>;
     const App = () => <>{useModel(model)[0].map(({ id }) => <Item key={id} id={id} />)}</>;
-    const { container } = mount(<App />);
+    const { container, unmount } = mount(<App />);
     await wait();
     expect(container.textContent).toBe('ab');
     model([list[0]]);
     await wait();
     expect(container.textContent).toBe('a');
+    unmount();
+    await wait();
   });
 });

@@ -12,14 +12,14 @@ import {
 } from '../core/constants';
 import { isRaceError, } from '../core/genRaceQueue';
 import { isDeprecatedBySelf } from './internalHooks/useCloneModel';
-import useReattach, { useDetachedRef } from './internalHooks/useReattach';
+import useReattach from './internalHooks/useReattach';
 
 const defaultOptions: IndividualServiceOptions = {
   bubble: false,
 };
 
 const useLocalService = <S, D>(service: LocalService<S, D>, options?: IndividualServiceOptions): [LocalService<S, D>, LoadingStatus] => {
-  const detachedRef = useDetachedRef();
+  const detachedRef = useRef(false);
   // cleanup 之后产生的状态，等 effect 重新执行时再更新
   const pendingStatusRef = useRef<LoadingStatus | null>(null);
   const serviceRef = useRef<LocalServiceHasStatus<S>>(service);
@@ -41,7 +41,7 @@ const useLocalService = <S, D>(service: LocalService<S, D>, options?: Individual
   });
 
   const syncUpdateStatus = (s: LoadingStatus) => {
-    if (detachedRef.current === 'cleanup') {
+    if (detachedRef.current) {
       pendingStatusRef.current = s;
       return;
     }

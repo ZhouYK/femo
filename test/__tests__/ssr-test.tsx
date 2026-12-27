@@ -2,13 +2,40 @@
  * @jest-environment node
  */
 import * as React from 'react';
-import { renderToString } from 'react-dom/server';
+import * as ReactDOMServer from 'react-dom/server';
+import { Writable } from 'stream';
 import {
   FemoModel, glue, useBatchDerivedModel, useDerivedModel, useDerivedState, useDerivedStateWithModel, useModel, useSubscribe,
 } from '../../src';
-import { callbackToModelsMap } from '../../src/core/unsubscribe';
+import { pendingSet, serverReleaseConfig } from '../../src/core/serverRelease';
+import { callbackToModelsMap, modelToCallbacksMap } from '../../src/core/unsubscribe';
+
+const { renderToString } = ReactDOMServer;
+// React 17 没有
+const { renderToPipeableStream } = ReactDOMServer as any;
 
 const wait = (time: number) => new Promise((resolve) => { setTimeout(resolve, time); });
+const later = <T, >(value: T, time: number) => wait(time).then(() => value);
+
+const RELEASE_TIME = 30;
+const originTimeout = serverReleaseConfig.timeout;
+// 等待没有挂载的订阅被解除
+const waitForRelease = async () => {
+  const deadline = Date.now() + 2000;
+  while (pendingSet.size && Date.now() < deadline) {
+    // eslint-disable-next-line no-await-in-loop
+    await wait(5);
+  }
+  expect(pendingSet.size).toBe(0);
+};
+
+beforeAll(() => { serverReleaseConfig.timeout = RELEASE_TIME; });
+afterAll(() => { serverReleaseConfig.timeout = originTimeout; });
+afterEach(async () => {
+  await waitForRelease();
+  expect(callbackToModelsMap.size).toBe(0);
+  expect(modelToCallbacksMap.size).toBe(0);
+});
 
 describe('SSR', () => {
   test('render the current state', () => {
@@ -25,17 +52,45 @@ describe('SSR', () => {
     ['useDerivedState', (model) => useDerivedState(() => model(), [model])],
     ['useDerivedStateWithModel', (model) => useDerivedStateWithModel(glue(0), () => model(), [model])],
     ['useDerivedModel', (model) => useDerivedModel(0, model(), (source) => source)],
-    ['useSubscribe', (model) => useSubscribe([model], () => undefined)],
     ['useBatchDerivedModel', (model) => useBatchDerivedModel(0, { source: model(), callback: (source: number) => source })],
-  ])('no subscription left after rendering: %s', (_name, useHook) => {
-    const before = callbackToModelsMap.size;
+    ['useSubscribe', (model) => useSubscribe([model], () => undefined)],
+  ])('subscriptions are released: %s', async (_name, useHook) => {
+    const model = glue(0);
     const App = () => {
       useHook(model);
       return null;
     };
-    const model = glue(0);
     for (let i = 0; i < 3; i += 1) renderToString(<App />);
-    expect(callbackToModelsMap.size).toBe(before);
+    // 渲染时会订阅，和浏览器中一致
+    expect(callbackToModelsMap.size).toBeGreaterThan(0);
+    await waitForRelease();
+    expect(callbackToModelsMap.size).toBe(0);
+  });
+
+  test('only the subscriptions which are timed out are released', async () => {
+    const first = glue(0);
+    const second = glue(0);
+    const App = ({ model }: { model: FemoModel<number> }) => <p>{useModel(model)[0]}</p>;
+    serverReleaseConfig.timeout = 200;
+    renderToString(<App model={first} />);
+    await wait(120);
+    renderToString(<App model={second} />);
+    await wait(120);
+    serverReleaseConfig.timeout = RELEASE_TIME;
+    expect(modelToCallbacksMap.has(first)).toBe(false);
+    expect(modelToCallbacksMap.has(second)).toBe(true);
+  });
+
+  test('subscriptions are released when the render throws', () => {
+    const model = glue(0);
+    const App = () => {
+      useModel(model);
+      useDerivedState(() => model(), [model]);
+      useSubscribe([model], () => undefined);
+      throw new Error('failed');
+    };
+    expect(() => renderToString(<App />)).toThrow('failed');
+    // 由 afterEach 检查
   });
 
   test('status and callbacks', () => {
@@ -46,7 +101,7 @@ describe('SSR', () => {
         onChange: (s) => { calls.push(['change', s]); },
         onUpdate: (s) => { calls.push(['update', s]); },
       });
-      const [, , { loading }] = useModel(0, () => wait(1).then(() => 1));
+      const [, , { loading }] = useModel(0, () => later(1, 1));
       const [derived] = useDerivedState(() => model() * 10, [model]);
       useSubscribe([model], (s) => { calls.push(['subscribe', s]); });
       return <p>{`${state}:${loading}:${derived}`}</p>;
@@ -55,12 +110,48 @@ describe('SSR', () => {
     expect(calls).toEqual([['change', 3], ['update', 3], ['subscribe', 1]]);
   });
 
-  test('no subscription left with an async service', async () => {
-    const before = callbackToModelsMap.size;
-    const App = () => <p>{useModel(0, () => wait(5).then(() => 1))[0]}</p>;
+  test('callbacks of an async service', async () => {
+    const calls: number[] = [];
+    const App = () => <p>{useModel(0, () => later(1, 5), [], { onChange: (s) => { calls.push(s); } })[0]}</p>;
     renderToString(<App />);
-    expect(callbackToModelsMap.size).toBe(before);
-    await wait(20);
-    expect(callbackToModelsMap.size).toBe(before);
+    await waitForRelease();
+    expect(calls).toEqual([1]);
+  });
+
+  (renderToPipeableStream ? test : test.skip)('suspense in streaming', async () => {
+    const calls: number[] = [];
+    const Child = () => <p>{useModel(0, () => later(7, 5), [], {
+      suspense: { key: 'ssr-streaming' },
+      onChange: (s) => { calls.push(s); },
+    })[0]}</p>;
+    const html = await new Promise<string>((resolve, reject) => {
+      let content = '';
+      const writable = new Writable({
+        write: (chunk, _encoding, next) => {
+          content += chunk;
+          next();
+        },
+        final: (next) => {
+          resolve(content);
+          next();
+        },
+      });
+      const stream = renderToPipeableStream(<React.Suspense fallback="loading"><Child /></React.Suspense>, {
+        onAllReady: () => stream.pipe(writable),
+        onError: reject,
+      });
+    });
+    expect(html).toContain('<p>7</p>');
+    expect(calls).toEqual([7]);
+  });
+
+  test('the timer does not keep the process alive', () => {
+    const spy = jest.spyOn(global, 'setTimeout');
+    const App = () => <p>{useModel(0)[0]}</p>;
+    renderToString(<App />);
+    const timers = spy.mock.results.map(({ value }) => value);
+    spy.mockRestore();
+    expect(timers).toHaveLength(1);
+    expect(timers[0].hasRef()).toBe(false);
   });
 });

@@ -1,4 +1,4 @@
-import useModel, { syncRendered } from './useModel';
+import useModel from './useModel';
 import useDerivedStateWithModel from './rareHooks/useDerivedStateWithModel';
 
 /**
@@ -16,7 +16,6 @@ const useDerivedState = (...args: any[])=> {
   const [ , clonedModel, status] = useModel(initState);
   const { service, ...rest } = status;
   const [state] = useDerivedStateWithModel(clonedModel, callback, deps, false, true);
-  syncRendered(clonedModel);
   return [state, clonedModel, rest];
 }
 

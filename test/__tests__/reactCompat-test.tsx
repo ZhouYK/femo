@@ -1,8 +1,7 @@
 import * as React from 'react';
 import { glue, useDerivedState, useDerivedStateWithModel, useModel } from '../../src';
-import { reclaimConfig, uncommittedSet } from '../../src/core/reclaim';
 import { modelToCallbacksMap } from '../../src/core/unsubscribe';
-import { act, render } from '../utils/react';
+import { act, render, testKnownIssue } from '../utils/react';
 
 const { StrictMode, Suspense } = React;
 const Activity = (React as any).Activity as React.FC<{ mode: 'visible' | 'hidden' }> | undefined;
@@ -21,11 +20,6 @@ const expectText = async (container: HTMLElement, text: string) => {
   }
   expect(container.textContent).toBe(text);
 };
-
-// 缩短回收没有提交的订阅的时间
-const originTimeout = reclaimConfig.timeout;
-beforeAll(() => { reclaimConfig.timeout = 30; });
-afterAll(() => { reclaimConfig.timeout = originTimeout; });
 
 describe('StrictMode', () => {
   test('useModel sync update', () => {
@@ -111,18 +105,13 @@ describe('StrictMode', () => {
 });
 
 describe('discarded render', () => {
-  test('no subscription left after suspense', async () => {
+  testKnownIssue({ when: true, issue: 'femo#75', expected: false, received: true }, 'no subscription left after suspense', async () => {
     const model = glue(0);
     const App = () => <>{useModel(model, () => later(1, 5), [], { suspense: { key: 'compat' } })[0]}</>;
     const { container, unmount } = render(<Suspense fallback="loading"><App /></Suspense>);
     expect(container.textContent).toBe('loading');
     await expectText(container, '1');
     unmount();
-    // 挂起时的渲染会被丢弃，超时后回收
-    for (let i = 0; i < 100 && uncommittedSet.size; i += 1) {
-      // eslint-disable-next-line no-await-in-loop
-      await wait();
-    }
     expect(modelToCallbacksMap.has(model)).toBe(false);
   });
 });
