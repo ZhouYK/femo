@@ -20,7 +20,7 @@ yarn add femo
 
 需要 React 16.8 及以上版本，目前在 React 17、18、19 下进行自动化测试。
 
-> ⚠️ 暂不建议在服务端渲染（SSR）中使用 femo 的 hook，会造成内存泄漏，详见<a href="#ssr">服务端渲染</a>。
+> ⚠️ 暂不建议在服务端渲染（SSR）中使用 femo 的 hook，不同请求之间可能会串用数据，详见<a href="#ssr">服务端渲染</a>。
 
 ---
 ## 在react中使用
@@ -773,13 +773,16 @@ const [state] = useModel(initState, service, deps, {
 
 ### <span id="ssr">服务端渲染（SSR）</span>
 
-当前版本的 hook 会在渲染过程中订阅 model，在组件卸载时解除订阅。服务端渲染只执行渲染，没有卸载，因此<strong>每次渲染都会残留订阅，内存会持续增长</strong>。受影响的 hook 有 useModel、useDerivedState、useDerivedModel、useBatchDerivedModel、useDerivedStateWithModel，以及 genRegister 返回的 useRegister。不管 model 是在组件外定义的，还是在组件内生成的，都会残留。
+hook 会在渲染时订阅 model，服务端渲染没有卸载，所以没有挂载的订阅会在约 10 秒后自动解除，不会一直残留（3.3.3 及更早的版本每次渲染都会残留，造成内存泄漏）。如果请求超过 10 秒才完成，对应的 onChange、onUpdate 不会执行。
 
-在修复之前（[#75](https://github.com/ZhouYK/femo/issues/75)），建议：
-- 只在浏览器中渲染使用了这些 hook 的组件
+但是 femo 还不支持按请求隔离数据，在服务端使用时需要注意：
+- <strong>不要使用 suspense.key（包括已废弃的 suspenseKey）</strong>。请求结果按 key 缓存在模块中，后一个请求可能会得到前一个请求的数据
+- 定义在模块中的 model 会被所有请求共享，不要用它存放用户相关的数据
+- genRegister 返回的 useRegister 会在渲染时注册 model，服务端不会自动注销
+
+因此仍然建议：
+- 只在浏览器中渲染使用了 hook 的组件
 - 在服务端读取数据时，直接调用 model()，不要使用 hook
-
-另外，定义在模块中的 model 在服务端会被所有请求共享，不要用它存放用户相关的数据。
 
 ### <span id="deprecated">废弃的 API</span>
 

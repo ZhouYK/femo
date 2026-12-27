@@ -17,6 +17,7 @@ import { defaultReducer } from '../../core/glue';
 import runtimeVar from '../../core/runtimeVar';
 import { isAsync, isModel } from '../../tools';
 import useReattach from './useReattach';
+import useServerRelease from './useServerRelease';
 
 /**
  * 需要区分promise竞争是由谁引起的，由origin model还是cloned model
@@ -51,6 +52,7 @@ export const isDeprecatedBySelf = (err: any, p: RacePromise, flags: ErrorFlag[])
  */
 const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, options?: ServiceOptions<T>): [FemoModel<T>, Omit<ServiceStatus<T>, 'service'>] => {
   const { control } = options || {};
+  const release = useServerRelease();
   const detachedRef = useRef(false);
   // cleanup 之后产生的状态，等 effect 重新执行时再更新
   const pendingStatusRef = useRef<LoadingStatus | null>(null);
@@ -118,6 +120,7 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
     cacheControlRef.current = controlRef.current;
     cacheControlOnChangeUnsub.current?.();
     cacheControlOnChangeUnsub.current = (controlRef.current as FemoModel<ServiceControl>).onChange(syncFromControl);
+    release(cacheControlOnChangeUnsub.current);
   };
 
   if (!detachedRef.current && cacheControlRef.current !== control && isModel(control) && underControl.current) {

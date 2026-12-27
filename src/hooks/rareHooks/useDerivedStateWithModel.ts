@@ -5,6 +5,7 @@ import subscribe from '../../core/subscribe';
 import { Callback, FemoModel } from '../../../index';
 import {isArray, isModel} from '../../tools';
 import useReattach from '../internalHooks/useReattach';
+import useServerRelease from '../internalHooks/useServerRelease';
 
 const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (state: S) => S, deps: any[], callWhenInitial = true, keepSilent = false): [S] => {
   const modelRef = useRef<FemoModel<S>>();
@@ -12,6 +13,7 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   const noticeChangeRef = useRef<S>(model());
 
   const unsubCallbackRef = useRef<() => void>();
+  const release = useServerRelease();
   const detachedRef = useRef(false);
   // cleanup 时（或者之后最近一次计算时）model 和依赖的值，用于 effect 重新执行时判断是否有变更
   const detachedDataRef = useRef<{ state: S; depStates: Map<FemoModel<any>, any>; }>();
@@ -35,6 +37,7 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   if (!detachedRef.current && modelRef.current !== model) {
     unsubCallbackRef.current?.();
     unsubCallbackRef.current = subscribe([model], subscribeCallback, false, true);
+    release(unsubCallbackRef.current);
   }
   modelRef.current = model;
 
@@ -86,6 +89,7 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
         map.set(d, (d as FemoModel<any>).onChange(() => {
           callWhenChange(false);
         }))
+        release(map.get(d) as () => void);
       }
     }
   };

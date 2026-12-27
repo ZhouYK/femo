@@ -7,6 +7,7 @@ import { modelToRacePromisesMap } from '../core/unsubscribe';
 import { isModel } from '../tools';
 import useCloneModel from './internalHooks/useCloneModel';
 import useReattach from './internalHooks/useReattach';
+import useServerRelease from './internalHooks/useServerRelease';
 import useService from './internalHooks/useService';
 import {defaultServiceOptions} from '../core/constants';
 
@@ -90,6 +91,7 @@ const useModel = <S = any, D = any>(initState: FemoModel<S> | S | (() => S), ser
     }
   }, []);
 
+  const release = useServerRelease();
   const modelBind = () => {
     offChangeRef.current?.();
     offUpdateRef.current?.();
@@ -105,6 +107,9 @@ const useModel = <S = any, D = any>(initState: FemoModel<S> | S | (() => S), ser
     runtimeVar.runtimeBindType = 0;
     // subscribe 不包含进来
     unsubRef.current = subscribe([model], subscribeCallback, false, true);
+    release(offChangeRef.current);
+    release(offUpdateRef.current);
+    release(unsubRef.current);
   }
   // model 引用变了，先解绑，再绑定
   // 需要在 useService 和 useCloneModel 之前用，因为可能会设置 model 的值
