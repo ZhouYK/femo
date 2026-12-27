@@ -1,5 +1,9 @@
 # 更新日志
 
+## 未发布
+
+- 修复 React 17 下，`useDerivedState`、`useDerivedStateWithModel` 依赖 model 时，显示可能落后一次更新的问题（[#73](https://github.com/ZhouYK/femo/issues/73)）
+
 ## 3.3.2
 
 本次只修复问题，没有 API 变更。

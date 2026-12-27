@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { glue, useDerivedState, useDerivedStateWithModel, useModel } from '../../src';
 import { modelToCallbacksMap } from '../../src/core/unsubscribe';
-import { act, reactMajor, render, testKnownIssue } from '../utils/react';
+import { act, render, testKnownIssue } from '../utils/react';
 
 const { StrictMode, Suspense } = React;
 const Activity = (React as any).Activity as React.FC<{ mode: 'visible' | 'hidden' }> | undefined;
@@ -116,13 +116,40 @@ describe('discarded render', () => {
   });
 });
 
-describe('useDerivedState', () => {
-  testKnownIssue({ when: reactMajor < 18, issue: 'femo#73', expected: '20', received: '0' }, 'should show the latest value of dependent model', async () => {
+// 不在 act 中更新，模拟在异步回调里更新的场景：React 17 会在更新时同步渲染
+describe('dependent model updates outside act', () => {
+  test('useDerivedState', async () => {
     const dep = glue(1);
-    const App = () => <>{useDerivedState(0, () => dep() * 10, [dep])[0]}</>;
+    const onCommit = jest.fn();
+    const App = () => {
+      const [state, model] = useDerivedState(0, () => dep() * 10, [dep]);
+      React.useLayoutEffect(() => { onCommit(state, model()); });
+      return <>{state}</>;
+    };
     const { container } = render(<App />);
-    // 不在 act 中更新，模拟在异步回调里更新的场景
+    onCommit.mockClear();
     dep(2);
     await expectText(container, '20');
+    dep(3);
+    await expectText(container, '30');
+    await wait();
+    // 每次更新只提交一次，且没有提交过旧的值
+    expect(onCommit.mock.calls).toEqual([[20, 20], [30, 30]]);
+  });
+
+  test('useDerivedStateWithModel', async () => {
+    const dep = glue(1);
+    const model = glue(0);
+    const onChange = jest.fn();
+    model.onChange(onChange);
+    const App = () => <>{useDerivedStateWithModel(model, () => dep() * 10, [dep])[0]}</>;
+    const Peer = () => <>{useModel(model)[0]}</>;
+    const { container } = render(<><App />|<Peer /></>);
+    onChange.mockClear();
+    dep(2);
+    await expectText(container, '20|20');
+    dep(3);
+    await expectText(container, '30|30');
+    expect(onChange.mock.calls.map(([state]) => state)).toEqual([20, 30]);
   });
 });
