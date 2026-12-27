@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   Callback,
   FemoModel,
@@ -16,6 +16,7 @@ import { ErrorFlag, isRaceError, } from '../../core/genRaceQueue';
 import { defaultReducer } from '../../core/glue';
 import runtimeVar from '../../core/runtimeVar';
 import { isAsync, isModel } from '../../tools';
+import useReattach from './useReattach';
 
 /**
  * 需要区分promise竞争是由谁引起的，由origin model还是cloned model
@@ -50,7 +51,13 @@ export const isDeprecatedBySelf = (err: any, p: RacePromise, flags: ErrorFlag[])
  */
 const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, options?: ServiceOptions<T>): [FemoModel<T>, Omit<ServiceStatus<T>, 'service'>] => {
   const { control } = options || {};
-  const unmountedFlagRef = useRef(false);
+  const detachedRef = useRef(false);
+  // cleanup 之后产生的状态，等 effect 重新执行时再更新
+  const pendingStatusRef = useRef<LoadingStatus | null>(null);
+  const controlRef = useRef(control);
+  controlRef.current = control;
+  // cleanup 时 control 的值，用于判断之后是否有变更
+  const controlStateWhenDetachRef = useRef<ServiceControl>();
   const cacheControlRef = useRef<FemoModel<ServiceControl>>();
   const cacheControlOnChangeUnsub = useRef<() => void>();
   const cacheModelRef = useRef<FemoModel<T>>();
@@ -76,9 +83,17 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
   });
 
   const syncUpdateStatus = (s: LoadingStatus) => {
+    if (detachedRef.current) {
+      pendingStatusRef.current = s;
+      return;
+    }
     updateStatus((prevState) => {
       // 如果相等，则不更新
-      if (prevState.loading === s.loading && prevState.successful === s.successful) return prevState;
+      if (
+        prevState.loading === s.loading
+        && prevState.successful === s.successful
+        && Object.is(prevState.error ?? null, s.error ?? null)
+      ) return prevState;
       return {
         ...prevState,
         ...s,
@@ -86,21 +101,25 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
     });
   }
 
-  if (cacheControlRef.current !== control && isModel(control) && underControl.current) {
-    cacheControlRef.current = control;
-    if (cacheControlOnChangeUnsub.current) {
-      cacheControlOnChangeUnsub.current();
+  const syncFromControl = (state: ServiceControl) => {
+    if (state.successful) {
+      model.silent(state.data);
     }
-    cacheControlOnChangeUnsub.current = (control as FemoModel<ServiceControl>).onChange((state) => {
-      if (state.successful) {
-        model.silent(state.data);
-      }
-      syncUpdateStatus({
-        loading: state.loading,
-        successful: state.successful,
-        error: state.error,
-      });
+    syncUpdateStatus({
+      loading: state.loading,
+      successful: state.successful,
+      error: state.error,
     });
+  };
+
+  const bindControl = () => {
+    cacheControlRef.current = controlRef.current;
+    cacheControlOnChangeUnsub.current?.();
+    cacheControlOnChangeUnsub.current = (controlRef.current as FemoModel<ServiceControl>).onChange(syncFromControl);
+  };
+
+  if (!detachedRef.current && cacheControlRef.current !== control && isModel(control) && underControl.current) {
+    bindControl();
   }
 
   const genClonedModel = () => {
@@ -132,7 +151,6 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
       // catch 和 then 的先后顺序会影响执行顺序
       // 最优先处理错误
       p.catch((err) => {
-        if (unmountedFlagRef.current) return resolveCatchError;
         // 如果不是异步竞争引起的异常或者不是clonedModel(包含了local service)引起的异步竞争，则需要设置loading状态
         // 这里关键是要确定 loading 和 promise 的对应关系，如果 promise 对应的是这里的 loading，则不用设置状态，因为已经上面👆🏻promise外设置了。
         // 详细信息请看上面的 runtimePromiseDeprecatedVarAssignment 注释
@@ -145,7 +163,7 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
         }
         return resolveCatchError;
       }).then((info) => {
-        if (unmountedFlagRef.current || info === resolveCatchError) return;
+        if (info === resolveCatchError) return;
         syncUpdateStatus({
           successful: true,
           loading: false,
@@ -200,10 +218,24 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
     cacheClonedModelRef.current = genClonedModel();
   }
 
-  useEffect(() => () => {
-    unmountedFlagRef.current = true;
-    cacheControlOnChangeUnsub.current?.()
-  }, []);
+  useReattach(detachedRef, () => {
+    cacheControlOnChangeUnsub.current?.();
+    cacheControlOnChangeUnsub.current = undefined;
+    controlStateWhenDetachRef.current = cacheControlRef.current?.();
+  }, () => {
+    const pendingStatus = pendingStatusRef.current;
+    pendingStatusRef.current = null;
+    if (pendingStatus) {
+      syncUpdateStatus(pendingStatus);
+    }
+    if (underControl.current && isModel(controlRef.current)) {
+      bindControl();
+      const state = (controlRef.current as FemoModel<ServiceControl>)();
+      if (!Object.is(state, controlStateWhenDetachRef.current)) {
+        syncFromControl(state);
+      }
+    }
+  });
 
   return [cacheClonedModelRef.current, {
     ...status,

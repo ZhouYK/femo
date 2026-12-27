@@ -1,6 +1,6 @@
 import useModel from '../../src/hooks/useModel';
 import useIndividualModel from '../../src/hooks/useIndividualModel';
-import { act, isDevelopment, renderHook, testKnownIssue } from "../utils/react";
+import { act, renderHook, testKnownIssue } from "../utils/react";
 import glue from "../../src/core/glue";
 import {useState} from "react";
 import { RacePromise, Service, ServiceControl } from "../../index";
@@ -145,7 +145,7 @@ describe('useModel test', () => {
 
   });
 
-  testKnownIssue({ when: isDevelopment, issue: 'femo#71', expected: 1, received: 0 }, 'useModel onChange', async () => {
+  test('useModel onChange', async () => {
     const onChange_mock = jest.fn((nextState: any, prevState: any) => {
       return {nextState, prevState}
     });
@@ -536,7 +536,7 @@ describe('useModel test', () => {
     })
   });
 
-  testKnownIssue({ when: isDevelopment, issue: 'femo#71', expected: 1, received: 0 }, 'useModel onUpdate', async () => {
+  test('useModel onUpdate', async () => {
 
     const updateCallback_mock = jest.fn((state, prevState) => {
       return Object.is(state, prevState);
@@ -649,7 +649,7 @@ describe('useModel test', () => {
 
   });
 
-  testKnownIssue({ when: isDevelopment, issue: 'femo#71', expected: 1, received: 0 }, 'useModel onUpdate race condition test', async () => {
+  test('useModel onUpdate race condition test', async () => {
 
     const onUpdateMock_1 = jest.fn((state, prevState) => {
       return Object.is(state, prevState);
@@ -996,7 +996,7 @@ describe('useModel test', () => {
 
   })
 
-  testKnownIssue({ when: isDevelopment, issue: 'femo#71', expected: 1, received: 0 }, 'useModel onChange race condition test', async () => {
+  test('useModel onChange race condition test', async () => {
 
     const onChangeMock_1 = jest.fn((state, prevState) => {
       return Object.is(state, prevState);
@@ -1312,7 +1312,7 @@ describe('useModel test', () => {
     })
   });
 
-  testKnownIssue({ when: isDevelopment, issue: 'femo#71', expected: 1, received: 0 }, 'useModel race canceled by self', async () => {
+  test('useModel race canceled by self', async () => {
 
     const model_2 = glue(0);
     let p1: RacePromise | undefined;

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import {
   IndividualServiceOptions,
   LoadingStatus,
@@ -12,13 +12,16 @@ import {
 } from '../core/constants';
 import { isRaceError, } from '../core/genRaceQueue';
 import { isDeprecatedBySelf } from './internalHooks/useCloneModel';
+import useReattach from './internalHooks/useReattach';
 
 const defaultOptions: IndividualServiceOptions = {
   bubble: false,
 };
 
 const useLocalService = <S, D>(service: LocalService<S, D>, options?: IndividualServiceOptions): [LocalService<S, D>, LoadingStatus] => {
-  const unmountedFlagRef = useRef(false);
+  const detachedRef = useRef(false);
+  // cleanup 之后产生的状态，等 effect 重新执行时再更新
+  const pendingStatusRef = useRef<LoadingStatus | null>(null);
   const serviceRef = useRef<LocalServiceHasStatus<S>>(service);
   serviceRef.current = service;
   const optionsRef = useRef({
@@ -37,48 +40,55 @@ const useLocalService = <S, D>(service: LocalService<S, D>, options?: Individual
     }
   });
 
+  const syncUpdateStatus = (s: LoadingStatus) => {
+    if (detachedRef.current) {
+      pendingStatusRef.current = s;
+      return;
+    }
+    updateStatus((prevState) => ({
+      ...prevState,
+      ...s,
+    }));
+  };
+
   const newService = useCallback<LocalService<S>>((data) => {
     const { bubble } = optionsRef.current;
     const resultService = bubble ? serviceRef.current : serviceRef.current[pureServiceKey] as LocalService<S>;
     const p = resultService(data);
-    updateStatus((prevState) => ({
-      ...prevState,
+    syncUpdateStatus({
       loading: true,
       successful: false,
-    }));
+    });
     // catch 和 then 的先后顺序会影响执行顺序
     // 最优先处理错误
     p.catch((err) => {
-      if (unmountedFlagRef.current) return resolveCatchError;
       // 如果不是异步竞争引起的异常，则需要设置loading状态
       // 详细信息请看 useCloneModel
       if (!isRaceError(err) || !isDeprecatedBySelf(err, p, [promiseDeprecatedFromLocalService, promiseDeprecatedFromLocalServicePure])) {
-        updateStatus((prevState) => {
-          return {
-            ...prevState,
-            loading: false,
-            successful: false,
-          }
+        syncUpdateStatus({
+          loading: false,
+          successful: false,
         });
       }
       return resolveCatchError;
     }).then((info) => {
-      if (unmountedFlagRef.current || info === resolveCatchError) return;
-      updateStatus((prevState) => ({
-        ...prevState,
+      if (info === resolveCatchError) return;
+      syncUpdateStatus({
         loading: false,
         successful: true,
-      }))
+      });
     });
     return p;
 
   }, []);
 
-  useEffect(() => {
-    return () => {
-      unmountedFlagRef.current = true;
+  useReattach(detachedRef, () => undefined, () => {
+    const pendingStatus = pendingStatusRef.current;
+    pendingStatusRef.current = null;
+    if (pendingStatus) {
+      syncUpdateStatus(pendingStatus);
     }
-  }, []);
+  });
 
   return [newService, status];
 }
