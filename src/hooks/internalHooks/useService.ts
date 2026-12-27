@@ -105,6 +105,10 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
           firstRenderFlagRef.current = false;
         }
       } else if (promise.success === false) {
+        // service 中对组件外的 model 使用了 race，被其他请求竞争掉了。这时没有数据，不能当作成功输出初始值
+        if (cacheType === 'scoped' && isRaceError(promise.error)) {
+          throw new Error(`femo: 服务端渲染时，suspense.key（${susKey}）的请求被其他请求竞争掉了。请不要在 service 中对组件外的 model 使用 race`);
+        }
         if (firstRenderFlagRef.current) {
           firstRenderFlagRef.current = false;
         }
@@ -133,6 +137,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
             p.data = data;
           }).catch((err) => {
             p.success = false;
+            p.error = err;
             return Promise.reject(err);
           });
           cache.set(susKey, p);

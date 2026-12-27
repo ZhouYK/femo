@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { isServer } from './serverRelease';
 
-export type CustomerPromise<T = any> = { success?: boolean; data?: T; }  & Promise<T>;
+export type CustomerPromise<T = any> = { success?: boolean; data?: T; error?: any; }  & Promise<T>;
 
 export interface SuspenseCache {
   // shared：所有组件共用；scoped：只属于一次服务端渲染；missing：服务端渲染时没有使用 SuspenseProvider，不会写入
@@ -45,7 +45,8 @@ const SuspenseProvider: React.FC<{ children?: React.ReactNode; }> = (props) => {
   const { children } = props;
   const Context = SuspenseCacheContext as React.Context<SuspenseCache | null>;
   const [cache] = React.useState(() => createCache('scoped'));
-  return <Context.Provider value={cache}>{children}</Context.Provider>;
+  // 不使用 JSX：类型声明会引用到这个文件，没有配置 jsx 的 TypeScript 项目会报错
+  return React.createElement(Context.Provider, { value: cache }, children);
 };
 
 export default SuspenseProvider;

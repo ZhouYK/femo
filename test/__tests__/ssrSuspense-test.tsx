@@ -88,6 +88,20 @@ describeStreaming('suspense.key is isolated between requests', () => {
     expect(results.map(({ text }) => text)).toEqual(['aa', 'bb', 'cc']);
   });
 
+  test('service races on a model defined outside of the component', async () => {
+    const shared = glue('');
+    const Child = ({ name }: { name: string }) => (
+      <>{useModel('init', () => shared.race(later(name, 20)) as Promise<string>, [], { suspense: { key: 'race' } })[0]}</>
+    );
+    const results = await Promise.all(['a', 'b', 'c'].map((name) => stream(
+      <SuspenseProvider><React.Suspense fallback="loading"><Child name={name} /></React.Suspense></SuspenseProvider>,
+    )));
+    // 被竞争掉的请求没有数据，不能输出初始值
+    expect(results.map(({ text }) => text)).toEqual(['loading', 'loading', 'c']);
+    expect(results[0].errors[0]).toContain('race');
+    expect(results[2].errors).toEqual([]);
+  });
+
   test('each component requests once', async () => {
     const service = jest.fn((value: string) => later(value, 5));
     const Child = ({ name, level }: { name: string; level: number }) => {
@@ -163,21 +177,22 @@ describeStreaming('without SuspenseProvider', () => {
 });
 
 describeStreaming('Inject', () => {
+  const Content = ({ suspenseKey, name }: { suspenseKey: string; name: string }) => (
+    <>{useModel('', () => later(name, 5), [], { suspense: { key: suspenseKey } })[0]}</>
+  );
   const Child = Inject<any>(({ suspenseKeys, name }) => (
-    <>{useModel('', () => later(name, 5), [], { suspense: { key: suspenseKeys[0] } })[0]}</>
+    <React.Suspense fallback="loading"><Content suspenseKey={suspenseKeys[0]} name={name} /></React.Suspense>
   ))(1);
 
   test('works without SuspenseProvider', async () => {
-    const results = await Promise.all(['a', 'b'].map((name) => stream(
-      <React.Suspense fallback="loading"><Child name={name} /></React.Suspense>,
-    )));
+    const results = await Promise.all(['a', 'b'].map((name) => stream(<Child name={name} />)));
     expect(results.map(({ text }) => text)).toEqual(['a', 'b']);
   });
 
   test('cache does not grow with renderToString', async () => {
     const spy = jest.spyOn(Map.prototype, 'set');
     for (let i = 0; i < 5; i += 1) {
-      renderToString(<React.Suspense fallback="loading"><Child name="a" /></React.Suspense>);
+      renderToString(<Child name="a" />);
     }
     const caches = spy.mock.instances.filter((_, index) => String(spy.mock.calls[index][0]).startsWith('femo-suspense-key'));
     spy.mockRestore();
