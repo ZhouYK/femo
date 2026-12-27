@@ -40,14 +40,11 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
 
   const updateState = useCallback((s: S, silent = true) => {
     runtimeVar.runtimeFromDerived = true;
-    noticeChangeRef.current = modelRef.current?.preTreat(s) as S;
+    // 传入 defaultReducer，避免 s 是函数时被当作更新函数执行
+    noticeChangeRef.current = modelRef.current?.preTreat(s, defaultReducer) as S;
     if (keepSilentRef.current) {
       runtimeVar.runtimeNoPreTreat = true;
-      let result: any = noticeChangeRef.current;
-      if (typeof result === 'function') {
-        result = () => result;
-      }
-      modelRef.current?.silent(result);
+      modelRef.current?.silent(noticeChangeRef.current);
     }
     runtimeVar.runtimeFromDerived = false;
     // silent 是控制 deps 中 model 的变更刷新的
@@ -158,12 +155,8 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     // 其中 1、2 这两种情况都会将最新的值赋值给 noticeChangeRef.current，而没有去更新 modelRef.current，因此需要手动调用一次 modelRef.current 去更新
     // 情况 3 是，其他地方更新了 modelRef.current 的值，通知到了这里。在 subscribeCallback 中去更新了 noticeChangeRef.current，组件刷新。
     // 此时 modelRef.current 内部的 state 和 noticeChangeRef.current 应该是一样的，不会引起 onChange
-    let result: any = noticeChangeRef.current;
-    if (typeof result === 'function') {
-      result = () => result;
-    }
     runtimeVar.runtimeFromDerived = true;
-    (modelRef.current as FemoModel<S>).race(result, defaultReducer, subscribeCallback);
+    (modelRef.current as FemoModel<S>).race(noticeChangeRef.current, defaultReducer, subscribeCallback);
     runtimeVar.runtimeFromDerived = false;
   }, [noticeChangeRef.current]);
 

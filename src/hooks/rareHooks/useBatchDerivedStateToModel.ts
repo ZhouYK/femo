@@ -56,7 +56,12 @@ const useBatchDerivedStateToModel = <S , D extends DerivedSpace<S>[]>(model: Fem
   if (!flag.current) {
     flag.current = true;
   }
-  model.silent(state);
+  if (typeof state === 'function') {
+    // 避免被当作更新函数执行
+    model.silent(() => state);
+  } else {
+    model.silent(state);
+  }
   useModel(model);
   return [model()];
 }
