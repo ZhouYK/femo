@@ -1,5 +1,21 @@
 # 更新日志
 
+## 3.3.4
+
+本次只修复问题，没有 API 变更。浏览器中的行为和 3.3.3 一致。
+
+### 服务端渲染
+
+- 修复服务端渲染时使用 hook 会一直残留订阅，造成内存泄漏的问题。没有挂载的订阅会在约 10 秒后自动解除（[#96](https://github.com/ZhouYK/femo/pull/96)）
+
+  ⚠️ 在服务端，如果请求超过 10 秒才完成，对应的 `onChange` / `onUpdate` 不会执行
+
+### 已知问题
+
+- 仍不建议在服务端渲染中使用 hook：不同请求使用相同的 `suspense.key` 时可能串用数据，详见 [README](https://github.com/ZhouYK/femo#ssr)
+- 浏览器中被丢弃的渲染（比如 Suspense 挂起、渲染时抛错）会残留订阅（[#75](https://github.com/ZhouYK/femo/issues/75)）
+- React 17/18 开发模式的 StrictMode 下，`useModel` 传入初始值时，首次加载的 `onChange` / `onUpdate` 可能执行两次。生产环境不受影响（[#75](https://github.com/ZhouYK/femo/issues/75)）
+
 ## 3.3.3
 
 本次只修复问题，没有 API 变更。
