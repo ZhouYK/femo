@@ -1,5 +1,16 @@
 # 更新日志
 
+## 未发布
+
+- 修复服务端渲染时，`suspense.key` 会在不同的请求之间串用数据，以及同时到达的请求会依次等待的问题（[#98](https://github.com/ZhouYK/femo/issues/98)）
+- 新增 `SuspenseProvider`，在服务端为每个请求提供单独的 suspense 缓存。它不隔离组件外的 model，也不支持 React 17 的服务端渲染，详见 [README](https://github.com/ZhouYK/femo#SuspenseProvider)
+
+  ⚠️ 在服务端渲染中使用 `suspense.key`，需要在 `Suspense` 外层添加 `SuspenseProvider`，否则会报错。使用 `Inject` 生成的 key，或者只在浏览器中渲染，不需要修改
+
+  ⚠️ 同时到达的请求不再依次等待。如果 service 中对组件外的 model 使用了 `race`，不同的请求会互相竞争，被竞争掉的请求会报错，由浏览器重新加载
+- 修复服务端使用 `renderToString` 渲染 `Inject` 的组件时，缓存会一直增长的问题
+- README 改正 `Inject` 的示例，说明 `suspense.key` 需要怎样包含请求参数
+
 ## 3.3.4
 
 本次只修复问题，没有 API 变更。浏览器中的行为和 3.3.3 一致。

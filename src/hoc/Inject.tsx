@@ -1,5 +1,6 @@
 import React, {FC, useState} from 'react';
 import {InjectProps} from '../../index';
+import SuspenseProvider from '../core/suspenseCache';
 
 const keyPrefix = 'femo-suspense-key';
 let key = 0;
@@ -19,7 +20,7 @@ const Inject = <P extends InjectProps, _T = any>(Component: FC<P>) => {
         }
         return arr;
       });
-      return <Component { ...props } suspenseKeys={keys} />
+      return <SuspenseProvider><Component { ...props } suspenseKeys={keys} /></SuspenseProvider>
     };
     NewComponent.displayName = Component.displayName || Component.name;
 

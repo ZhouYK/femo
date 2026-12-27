@@ -20,7 +20,7 @@ yarn add femo
 
 需要 React 16.8 及以上版本，目前在 React 17、18、19 下进行自动化测试。
 
-> ⚠️ 暂不建议在服务端渲染（SSR）中使用 femo 的 hook，不同请求之间可能会串用数据，详见<a href="#ssr">服务端渲染</a>。
+> ⚠️ 在服务端渲染（SSR）中使用 femo 前，请先阅读<a href="#ssr">服务端渲染</a>：组件外的 model 会被所有请求共享。
 
 ---
 ## 在react中使用
@@ -57,6 +57,8 @@ const Student = (props) => {
 }
 export default Student;
 ```
+
+> 定义在组件外的 model 是全局共享的。在服务端渲染中，它会被所有用户的请求共享，用户自己的数据请使用方式二，详见<a href="#ssr">服务端渲染</a>。
 
 方式二：直接在组件中声明定义并使用
 
@@ -693,6 +695,7 @@ const List = () => {
 ### <span id="HOC">HOC</span>
 
 - <a href="#Inject">Inject</a>
+- <a href="#SuspenseProvider">SuspenseProvider</a>
 
 ### <span id="Inject">Inject</span>
 
@@ -703,18 +706,53 @@ Inject会向组件注入一些属性：
 | suspenseKeys | 一组唯一的key。类型为string[]。用于<a href="#options">options</a>中的 suspense.key，保证 key 的唯一性。 |
 
 ```jsx
+import { Suspense } from 'react';
 import { Inject, useModel } from 'femo';
 
-const List = ({ suspenseKeys }) => {
+const Content = ({ suspenseKey }) => {
   const [list] = useModel([], getList, [], {
-    suspense: { key: suspenseKeys[0] },
+    suspense: { key: suspenseKey },
   });
   return <Table dataSource={list} />;
 };
 
+// Suspense 需要放在 Inject 包裹的组件里面
+const List = ({ suspenseKeys }) => (
+  <Suspense fallback="加载中">
+    <Content suspenseKey={suspenseKeys[0]} />
+  </Suspense>
+);
+
 // 参数是需要的 key 的数量，默认为 1
 export default Inject(List)(1);
 ```
+
+> ⚠️ 不要把 Suspense 放在 Inject 包裹的组件外面。React 18/19 中，首次加载被挂起时会丢弃组件的状态，每次重试都会生成新的 key，导致不停地发起请求。
+
+### <span id="SuspenseProvider">SuspenseProvider</span>
+
+在服务端渲染中使用 suspense.key 时，为每个请求提供单独的 suspense 缓存，避免不同的请求串用数据。需要放在 Suspense 外层，并且每个请求渲染一个：
+
+```jsx
+import { Suspense } from 'react';
+import { SuspenseProvider } from 'femo';
+
+const App = () => (
+  <SuspenseProvider>
+    <Suspense fallback="加载中">
+      <List />
+    </Suspense>
+  </SuspenseProvider>
+);
+```
+
+- <strong>只隔离 suspense 的缓存，不隔离组件外的 model</strong>，后者仍然会被所有请求共享，详见<a href="#ssr">服务端渲染</a>
+- 服务端没有使用 SuspenseProvider 时，使用 suspense.key 发起异步请求会报错。如果外层有 Suspense，服务端会输出 fallback，由浏览器重新加载
+- 不支持 React 17 的服务端渲染（React 17 的服务端渲染不支持 Suspense），也不会报错，请不要使用
+- 服务端存在全局的 window 时（比如使用了 jsdom 或者 polyfill），会被当成浏览器，不会隔离，也不会报错
+- 不能直接在 React Server Components 中渲染，需要放在标记了 'use client' 的文件中
+- Inject 自带 SuspenseProvider，使用 Inject 生成的 key 时不需要再添加
+- 在浏览器中不起作用，可以保留
 
 ## 补充说明
 
@@ -723,10 +761,23 @@ export default Inject(List)(1);
 #### suspense
 ```typescript
 export interface SuspenseOptions {
-  key: string; // 唯一，一旦确定就不要变动，否则会有意外
+  key: string; // 唯一。只能随请求参数变动，否则会有意外
   persist?: boolean; // 默认false。false：只在第一次渲染时使用suspense能力；true：一直使用suspense能力
 }
 ```
+
+请求用到的参数（比如用户 id）需要<strong>同时放到 key 和依赖中</strong>：
+
+```js
+// ✅
+useModel(null, () => getUser(id), [id], { suspense: { key: `user-${id}` } });
+```
+
+- 都不放：组件在加载过程中离开页面后，结果会留在缓存中，之后 key 和依赖都相同的组件会直接使用它，不会重新请求
+- 只放到依赖中：同一个页面上有多个 key 相同、依赖不同的组件时，会不停地发起请求
+- 只放到 key 中：参数变化后不会重新请求
+
+在服务端渲染时使用，需要添加 <a href="#SuspenseProvider">SuspenseProvider</a>。
 
 #### onChange
 
@@ -775,14 +826,30 @@ const [state] = useModel(initState, service, deps, {
 
 hook 会在渲染时订阅 model，服务端渲染没有卸载，所以没有挂载的订阅会在约 10 秒后自动解除，不会一直残留（3.3.3 及更早的版本每次渲染都会残留，造成内存泄漏）。如果请求超过 10 秒才完成，对应的 onChange、onUpdate 不会执行。
 
-但是 femo 还不支持按请求隔离数据，在服务端使用时需要注意：
-- <strong>不要使用 suspense.key（包括已废弃的 suspenseKey）</strong>。请求结果按 key 缓存在模块中，后一个请求可能会得到前一个请求的数据
-- 定义在模块中的 model 会被所有请求共享，不要用它存放用户相关的数据
-- genRegister 返回的 useRegister 会在渲染时注册 model，服务端不会自动注销
+#### 用户的数据不要放在组件外的 model 中
 
-因此仍然建议：
-- 只在浏览器中渲染使用了 hook 的组件
-- 在服务端读取数据时，直接调用 model()，不要使用 hook
+定义在组件外的 model 是全局共享的，在服务端会被所有用户的请求共享。只用它存放所有用户都一样的数据，用户自己的数据需要在组件中生成 model：
+
+```jsx
+// ❌ 所有用户共用一个 model，可能会显示其他用户的数据
+const userModel = glue({}, { updatePolicy: 'merge' });
+const User = () => {
+  const [user] = useModel(userModel, getUser);
+};
+
+// ✅ 每次渲染都是新的 model
+const User = () => {
+  const [user] = useModel({}, getUser);
+};
+```
+
+service 中也不要对组件外的 model 使用 race：不同用户的请求会互相竞争，被竞争掉的请求没有数据。使用 suspense.key 时会报错，由浏览器重新加载。
+
+#### 其他
+
+- 使用 suspense.key（包括已废弃的 suspenseKey）时，需要添加 <a href="#SuspenseProvider">SuspenseProvider</a>，否则会报错（3.3.4 及更早的版本中，不同的请求可能会串用数据）
+- 服务端的数据不会传给浏览器，水合时会重新请求
+- genRegister 返回的 useRegister 会在渲染时注册 model，服务端不会自动注销
 
 ### <span id="deprecated">废弃的 API</span>
 
