@@ -3,7 +3,7 @@ import { FemoModel, Service, ServiceOptions, ServiceStatus, UnsubCallback } from
 import glue from '../core/glue';
 import runtimeVar from '../core/runtimeVar';
 import subscribe from '../core/subscribe';
-import { isModel } from '../tools';
+import { getModelVersion, isModel } from '../tools';
 import useCloneModel from './internalHooks/useCloneModel';
 import useCommitEffect from './internalHooks/useCommitEffect';
 import useReattach from './internalHooks/useReattach';
@@ -114,7 +114,7 @@ const useModel = <S = any, D = any>(initState: FemoModel<S> | S | (() => S), ser
     runtimeVar.runtimeUpdateOriginId = null;
   }
 
-  const renderedState = model();
+  const renderedVersion = getModelVersion(model);
 
   const bind = () => {
     unsubRef.current?.();
@@ -142,7 +142,7 @@ const useModel = <S = any, D = any>(initState: FemoModel<S> | S | (() => S), ser
     if (detachedRef.current || Object.is(boundModelRef.current, model)) return;
     bind();
     // 补上渲染之后、订阅之前的变更
-    if (!Object.is(model(), renderedState)) {
+    if (getModelVersion(model) !== renderedVersion) {
       updateState({});
     }
   }, [model]);

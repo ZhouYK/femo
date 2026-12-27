@@ -4,6 +4,7 @@ import {
   defaultGlueConfig, GlueConflictPolicy,
   gluerUniqueFlagKey,
   gluerUniqueFlagValue,
+  modelVersionKey,
   promiseDeprecated,
   underModelCallbackContext,
 } from './constants';
@@ -67,6 +68,11 @@ const isOnUpdateListenTypeCallback = (callback: Callback) => {
   return callback.__listen_type === 1;
 }
 
+// useModel 可能传入 clonedModel，它的原型是原始的 model
+const isSameModel = (model: FemoModel<any>, originModel: FemoModel<any>) => {
+  return model === originModel || Object.prototype.isPrototypeOf.call(originModel, model);
+}
+
 interface Reducer {
   (state: any, data: any): any;
 }
@@ -122,7 +128,7 @@ function glue(...args: any[]) {
       runtimeVar.runtimeRacePromiseContext = underModelCallbackContext;
       const outerUpdateOrigin = runtimeVar.runtimeUpdateOrigin;
       // useModel 的回调只响应自己的 model。service 中也可能更新其他 model，这时不能执行
-      const updateOrigin = outerUpdateOrigin?.model === fn ? outerUpdateOrigin : null;
+      const updateOrigin = outerUpdateOrigin && isSameModel(outerUpdateOrigin.model, fn) ? outerUpdateOrigin : null;
       // 回调里嵌套的更新不是由 service 直接引起的，不再传递
       runtimeVar.runtimeUpdateOrigin = null;
       // 回调可能抛错，放在 finally 里保证上下文一定会恢复
@@ -131,6 +137,7 @@ function glue(...args: any[]) {
         const cbs = modelToCallbacksMap.get(fn) as Set<Callback>;
         if (!(Object.is(data, glueState))) {
           glueState = data;
+          fn[modelVersionKey] += 1;
           cbs?.forEach((callback) => {
             if (callback !== mutedCallback) {
               if (callbackToModelsMap.has(callback)) {
@@ -459,6 +466,13 @@ function glue(...args: any[]) {
     [glueConfig] = as;
     return glueConfig;
   }
+
+  Object.defineProperty(fn, modelVersionKey, {
+    value: 0,
+    writable: true,
+    configurable: true,
+    enumerable: false,
+  });
 
   Object.defineProperty(fn, gluerUniqueFlagKey, {
     value: gluerUniqueFlagValue,

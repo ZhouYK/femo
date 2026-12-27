@@ -26,3 +26,6 @@ export const GlueConflictPolicy: {
 export const defaultGlueConfig: GlueConfig = {
   updatePolicy: GlueConflictPolicy.replace,
 }
+
+// 每次会通知订阅者的变更都会加一（silent 更新不会），用于判断订阅之前是否错过了通知
+export const modelVersionKey = '__femo_model_version__';

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { FemoModel } from '../../index';
 import {
-  glue, useDerivedState, useDerivedStateWithModel, useModel,
+  glue, useBatchDerivedModel, useDerivedModel, useDerivedState, useDerivedStateToModel, useDerivedStateWithModel, useModel,
 } from '../../src';
 import { callbackToModelsMap } from '../../src/core/unsubscribe';
 import { act, reactMajor, render } from '../utils/react';
@@ -347,4 +347,129 @@ test('dependencies which are no longer used do not trigger calculation', () => {
   expect(callback).not.toHaveBeenCalled();
   act(() => { b(20); });
   expect(container.textContent).toBe('20');
+});
+
+// 更换之后、重新订阅之前，旧的订阅仍然有效
+describe('the old one updates before the new one is subscribed', () => {
+  const Trigger = ({ active, update }: { active: boolean; update: () => void }) => {
+    React.useLayoutEffect(() => {
+      if (active) update();
+    }, [active]);
+    return null;
+  };
+
+  test('model of useDerivedStateWithModel', async () => {
+    const a = glue('a');
+    const b = glue('b');
+    const Child = ({ model }: { model: FemoModel<string> }) => <>{useDerivedStateWithModel(model, (s) => s, [1])[0]}</>;
+    const App = ({ switched }: { switched: boolean }) => (
+      <><Trigger active={switched} update={() => a('a2')} /><Child model={switched ? b : a} /></>
+    );
+    const { container, rerender } = render(<App switched={false} />);
+    rerender(<App switched />);
+    await wait(10);
+    expect(b()).toBe('b');
+    act(() => { b('b2'); });
+    expect(container.textContent).toBe('b2');
+  });
+
+  test('control of useModel', async () => {
+    const genControl = (data: string) => glue({ loading: false, successful: true, data });
+    const a = genControl('a');
+    const b = genControl('b');
+    const model = glue('init');
+    const Child = ({ control }: { control: typeof a }) => {
+      const [state, , { loading }] = useModel(model, undefined, [], { control });
+      return <>{`${state}:${loading}`}</>;
+    };
+    const App = ({ switched }: { switched: boolean }) => (
+      <>
+        <Trigger active={switched} update={() => a({ loading: true, successful: true, data: 'a2' })} />
+        <Child control={switched ? b : a} />
+      </>
+    );
+    const { container, rerender } = render(<App switched={false} />);
+    rerender(<App switched />);
+    await wait(10);
+    expect(model()).toBe('a');
+    expect(container.textContent).toBe('a:false');
+    act(() => { b({ loading: true, successful: true, data: 'b2' }); });
+    expect(container.textContent).toBe('b2:true');
+  });
+
+  test('dependencies of useDerivedState', () => {
+    const a = glue(1);
+    const b = glue(10);
+    const Child = ({ dep }: { dep: FemoModel<number> }) => <>{useDerivedState(() => dep() * 10, [dep])[0]}</>;
+    const App = ({ switched }: { switched: boolean }) => (
+      <><Trigger active={switched} update={() => a(2)} /><Child dep={switched ? b : a} /></>
+    );
+    const { container, rerender } = render(<App switched={false} />);
+    rerender(<App switched />);
+    expect(container.textContent).toBe('100');
+    act(() => { b(20); });
+    expect(container.textContent).toBe('200');
+  });
+});
+
+test.each([
+  ['sync', <T, >(value: T) => value],
+  ['async', <T, >(value: T) => later(value, 5)],
+])('callbacks are called when the model is returned from another useModel: %s service', async (_name, wrap) => {
+  const onChange = jest.fn();
+  const onUpdate = jest.fn();
+  const Child = ({ model }: { model: FemoModel<number> }) => <>{useModel<number>(model, () => wrap(1), [], { onChange, onUpdate })[0]}</>;
+  // 传递两层
+  const Middle = ({ model }: { model: FemoModel<number> }) => <Child model={useModel(model)[1]} />;
+  const App = () => <Middle model={useModel(0)[1]} />;
+  const { container } = render(<App />);
+  await waitFor(() => container.textContent === '1');
+  expect(onChange.mock.calls).toEqual([[1, 0]]);
+  expect(onUpdate.mock.calls).toEqual([[1, 0]]);
+});
+
+(Activity ? test : test.skip)('control updates while Activity is mounted as hidden', async () => {
+  const control = glue({ loading: true, successful: false, data: '' });
+  const Child = ({ count }: { count: number }) => {
+    const [state, , { loading }] = useModel('init', undefined, [count], { control });
+    return <>{`${state}:${loading}`}</>;
+  };
+  const App = ({ count, mode }: { count: number; mode: 'visible' | 'hidden' }) => <Activity mode={mode}><Child count={count} /></Activity>;
+  const { container, rerender } = render(<App count={1} mode="hidden" />);
+  await wait(20);
+  control({ loading: false, successful: true, data: 'data' });
+  rerender(<App count={2} mode="hidden" />);
+  await wait(20);
+  rerender(<App count={2} mode="visible" />);
+  await waitFor(() => container.textContent === 'data:false');
+});
+
+describe('updates made by the component itself while rendering do not cause extra commits', () => {
+  const countCommits = async (useHook: () => any) => {
+    let commits = 0;
+    const App = () => {
+      const state = useHook();
+      React.useLayoutEffect(() => { commits += 1; });
+      return <>{state}</>;
+    };
+    const { container } = render(<App />);
+    await wait(10);
+    return [container.textContent, commits];
+  };
+
+  test.each<[string, () => any]>([
+    ['useDerivedModel', () => useDerivedModel(0, 5, (source) => source)[0]],
+    ['useBatchDerivedModel', () => useBatchDerivedModel(0, { source: 5, callback: (source: number) => source })[0]],
+  ])('%s', async (_name, useHook) => {
+    expect(await countCommits(useHook)).toEqual(['5', 1]);
+  });
+
+  test('dependencies are different in every render', async () => {
+    const model = glue({ value: 1 });
+    expect(await countCommits(() => {
+      const [state] = useDerivedState(() => model().value, [model, {}]);
+      useDerivedStateToModel(1, model, (_source, _prevSource, s) => ({ ...s }));
+      return state;
+    })).toEqual(['1', 1]);
+  });
 });

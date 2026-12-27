@@ -57,6 +57,15 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
   const pendingStatusRef = useRef<LoadingStatus | null>(null);
   // cleanup 时 control 的值，用于判断之后是否有变更
   const controlStateWhenDetachRef = useRef<ServiceControl>();
+  // 当前渲染使用的 control
+  const controlRef = useRef(control);
+  // 最近一次同步过的 control 的值，用于订阅时判断之前是否有变更
+  const syncedControlStateRef = useRef<ServiceControl>();
+  if (controlRef.current !== control) {
+    controlRef.current = control;
+    // 更换 control 时不会同步它当前的值，只响应之后的变更
+    syncedControlStateRef.current = isModel(control) ? (control as FemoModel<ServiceControl>)() : undefined;
+  }
   const cacheControlRef = useRef<FemoModel<ServiceControl>>();
   const cacheControlOnChangeUnsub = useRef<() => void>();
   const cacheModelRef = useRef<FemoModel<T>>();
@@ -67,6 +76,7 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
     if (isModel(control)) {
       underControl.current = true;
       const r = (control as FemoModel<ServiceControl>)();
+      syncedControlStateRef.current = r;
       if (r.successful) {
         model.silent(r.data);
       }
@@ -102,7 +112,8 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
     });
   }
 
-  const syncFromControl = (state: ServiceControl) => {
+  const syncFromControl = (state: ServiceControl, force = false) => {
+    syncedControlStateRef.current = state;
     if (state.successful) {
       model.silent(state.data);
     }
@@ -110,13 +121,17 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
       loading: state.loading,
       successful: state.successful,
       error: state.error,
-    });
+    }, force);
   };
 
   const bindControl = () => {
     cacheControlRef.current = control;
     cacheControlOnChangeUnsub.current?.();
-    cacheControlOnChangeUnsub.current = (control as FemoModel<ServiceControl>).onChange(syncFromControl);
+    cacheControlOnChangeUnsub.current = (control as FemoModel<ServiceControl>).onChange((state) => {
+      // 已经更换了 control，只是还没有重新订阅
+      if (controlRef.current !== control) return;
+      syncFromControl(state);
+    });
   };
 
   const genClonedModel = () => {
@@ -244,15 +259,14 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
     }
   });
 
-  const renderedControlState = isModel(control) ? (control as FemoModel<ServiceControl>)() : undefined;
   // 首次挂载，或者 control 引用变了
   useCommitEffect(() => {
     if (detachedRef.current || !underControl.current || !isModel(control) || cacheControlRef.current === control) return;
     bindControl();
-    // 补上渲染之后、订阅之前的变更
+    // 补上订阅之前的变更。状态可能没有变化，但是数据变了，所以需要强制刷新
     const state = (control as FemoModel<ServiceControl>)();
-    if (!Object.is(state, renderedControlState)) {
-      syncFromControl(state);
+    if (!Object.is(state, syncedControlStateRef.current)) {
+      syncFromControl(state, true);
     }
   }, [control]);
 
