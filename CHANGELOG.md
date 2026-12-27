@@ -1,16 +1,31 @@
 # 更新日志
 
-## 未发布
+## 3.4.0
 
-- 修复服务端渲染时，`suspense.key` 会在不同的请求之间串用数据，以及同时到达的请求会依次等待的问题（[#98](https://github.com/ZhouYK/femo/issues/98)）
+新增 `SuspenseProvider`，修复服务端渲染串用数据的问题。只在浏览器中渲染的项目可以直接升级。
+
+### 服务端渲染
+
 - 新增 `SuspenseProvider`，在服务端为每个请求提供单独的 suspense 缓存。它不隔离组件外的 model，也不支持 React 17 的服务端渲染，详见 [README](https://github.com/ZhouYK/femo#SuspenseProvider)
+- 修复 `suspense.key` 会在不同的请求之间串用数据，以及同时到达的请求会依次等待的问题（[#98](https://github.com/ZhouYK/femo/issues/98)）
 
   ⚠️ 在服务端渲染中使用 `suspense.key`，需要在 `Suspense` 外层添加 `SuspenseProvider`，否则会报错。使用 `Inject` 生成的 key，或者只在浏览器中渲染，不需要修改
 
   ⚠️ 同时到达的请求不再依次等待。如果 service 中对组件外的 model 使用了 `race`，不同的请求会互相竞争，被竞争掉的请求会报错，由浏览器重新加载
-- 修复服务端使用 `renderToString` 渲染 `Inject` 的组件时，缓存会一直增长的问题
+- 修复使用 `renderToString` 渲染 `Inject` 的组件时，缓存会一直增长的问题
+
+### 类型
+
 - 修复使用 React 19 的 TypeScript 项目引入 femo 会报类型错误，导致 Next.js 构建失败的问题（[#100](https://github.com/ZhouYK/femo/issues/100)）
-- README 改正 `Inject` 的示例，说明 `suspense.key` 需要怎样包含请求参数
+
+### 文档
+
+- README 改正 `Inject` 的示例，说明 `suspense.key` 需要怎样包含请求参数，以及在服务端渲染中怎样存放用户的数据
+
+### 已知问题
+
+- 浏览器中被丢弃的渲染（比如 Suspense 挂起、渲染时抛错）会残留订阅（[#75](https://github.com/ZhouYK/femo/issues/75)）
+- React 17/18 开发模式的 StrictMode 下，`useModel` 传入初始值时，首次加载的 `onChange` / `onUpdate` 可能执行两次。生产环境不受影响（[#75](https://github.com/ZhouYK/femo/issues/75)）
 
 ## 3.3.4
 
