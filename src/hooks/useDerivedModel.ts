@@ -1,4 +1,4 @@
-import useModel from './useModel';
+import useModel, { syncRendered } from './useModel';
 import useDerivedStateToModel from './rareHooks/useDerivedStateToModel';
 import { FemoModel, LoadingStatus } from '../../index';
 
@@ -11,6 +11,7 @@ import { FemoModel, LoadingStatus } from '../../index';
 const useDerivedModel = <S = any, P = any>(initState: S | (() => S), source: P, callback: (nextSource: P, prevSource: P, state: S) => S ): [S, FemoModel<S>, LoadingStatus] => {
   const [ , clonedModel, status] = useModel(initState);
   const [state] = useDerivedStateToModel(source, clonedModel, callback);
+  syncRendered(clonedModel);
   const { service, ...rest } = status;
 
   return [state, clonedModel, rest];

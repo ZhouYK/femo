@@ -1,12 +1,12 @@
 import { useRef } from 'react';
 import { Callback, FemoModel, UnsubCallback } from '../../../index';
-import subscribe, { callbackCount, withOrder } from '../../core/subscribe';
-import useReattach, { useDetachedRef, useReclaim } from '../internalHooks/useReattach';
+import subscribe, { withOrder } from '../../core/subscribe';
+import useReattach, { useDetachedRef, useOrderRef, useReclaim } from '../internalHooks/useReattach';
 
 const useSubscribe = (models: FemoModel<any>[], callback: Callback, callWhenSub = true) => {
   const detachedRef = useDetachedRef();
   const unsubRef = useRef<UnsubCallback>();
-  const orderRef = useRef(0);
+  const orderRef = useOrderRef();
   // 解除订阅时的值，用于判断恢复时是否有变更
   const statesRef = useRef<any[]>([]);
   // 和之前一致：始终使用首次渲染时的 models 和 callback
@@ -21,10 +21,9 @@ const useSubscribe = (models: FemoModel<any>[], callback: Callback, callWhenSub 
 
   if (!argsRef.current) {
     argsRef.current = [models, callback];
-    orderRef.current = callbackCount.num;
     unsubRef.current = subscribe(models, (...args: any[]) => { callback(...args); }, callWhenSub);
     // 服务端只执行一次回调，不保留订阅
-    if (detachedRef.current) unsubRef.current();
+    if (detachedRef.current) detach();
   }
 
   useReattach(detachedRef, detach, () => {

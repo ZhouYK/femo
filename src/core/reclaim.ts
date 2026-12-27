@@ -10,7 +10,8 @@ export interface Uncommitted {
 
 export const reclaimConfig = { timeout: 10000 };
 
-// 服务端不会提交，所以不订阅
+// 服务端不会提交，所以渲染时不订阅。
+// 有的环境没有 window 但是会提交（比如 Ink、react-test-renderer），由 useReattach 在提交后订阅
 export const isServer = typeof window === 'undefined';
 
 export const uncommittedSet = new Set<Uncommitted>();

@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { defaultReducer } from '../../core/glue';
 import runtimeVar from '../../core/runtimeVar';
-import subscribe, { callbackCount, withOrder } from '../../core/subscribe';
+import subscribe, { nextOrder, withOrder } from '../../core/subscribe';
+import { currentSeq, getRecord } from '../../core/updateRecord';
 import { Callback, FemoModel } from '../../../index';
 import {isArray, isModel} from '../../tools';
 import useCommitEffect from '../internalHooks/useCommitEffect';
-import useReattach, { useDetachedRef, useReclaim } from '../internalHooks/useReattach';
+import useReattach, { useDetachedRef, useOrderRef, useReclaim } from '../internalHooks/useReattach';
 
 const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (state: S) => S, deps: any[], callWhenInitial = true, keepSilent = false): [S] => {
   const modelRef = useRef<FemoModel<S>>();
@@ -15,7 +16,7 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   const unsubCallbackRef = useRef<() => void>();
   const detachedRef = useDetachedRef();
   // cleanup 时（或者之后最近一次计算时）model 和依赖的值，用于 effect 重新执行时判断是否有变更
-  const detachedDataRef = useRef<{ state: S; depStates: Map<FemoModel<any>, any>; }>();
+  const detachedDataRef = useRef<{ model: FemoModel<S>; state: S; seq: number; depStates: Map<FemoModel<any>, any>; }>();
 
   const keepSilentRef = useRef(keepSilent);
   keepSilentRef.current = keepSilent;
@@ -34,20 +35,29 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   const [map] = useState(() => new Map<FemoModel<any>, () => void>());
   // 当前渲染使用的依赖
   const depsRef = useRef(deps);
-  const orderRef = useRef(0);
+  const orderRef = useOrderRef();
   // 恢复订阅时依赖有变更，在下次渲染时计算。渲染是父组件先执行，能读到父组件最新的数据
   const staleRef = useRef(false);
+  // 因为数据过期而跳过通知的次数。重新计算后的值可能没有变化，需要靠它来触发通知
+  const skippedRef = useRef(0);
 
   const getDepStates = (ds: any[]) => {
     const models: FemoModel<any>[] = isArray(ds) ? ds.filter((d) => isModel(d)) : [];
     return new Map(models.map((d) => [d, d()]));
   };
 
-  const detach = () => {
+  const recordDetachedData = (ds: any[]) => {
+    const currentModel = modelRef.current as FemoModel<S>;
     detachedDataRef.current = {
-      state: (modelRef.current as FemoModel<S>)(),
-      depStates: getDepStates(depsRef.current),
+      model: currentModel,
+      state: currentModel(),
+      seq: currentSeq(),
+      depStates: getDepStates(ds),
     };
+  };
+
+  const detach = () => {
+    recordDetachedData(depsRef.current);
     unsubCallbackRef.current?.();
     map.forEach((unsub) => unsub());
     map.clear();
@@ -58,7 +68,7 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   // cleanup 之后不新增订阅，等 effect 重新执行时再绑定
   if (!detachedRef.current && modelRef.current !== model) {
     unsubCallbackRef.current?.();
-    orderRef.current = callbackCount.num;
+    orderRef.current = nextOrder();
     unsubCallbackRef.current = subscribe([model], subscribeCallback, false, true);
   }
   modelRef.current = model;
@@ -83,12 +93,7 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   const callWhenChange = (silent = true, ds = cachedDeps.current) => {
     updateState(callback((modelRef.current as FemoModel<S>)()), silent);
     // cleanup 之后的渲染也可能触发计算，需要更新记录的值，避免 effect 重新执行时重复计算
-    if (detachedRef.current) {
-      detachedDataRef.current = {
-        state: (modelRef.current as FemoModel<S>)(),
-        depStates: getDepStates(ds),
-      };
-    }
+    if (detachedRef.current) recordDetachedData(ds);
   };
 
   const analyzeDeps = (ds: any[]) => {
@@ -150,6 +155,9 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     callWhenChange();
   }
 
+  // 没有 window 的环境，首次渲染时就没有订阅
+  if (detachedRef.current && !detachedDataRef.current) recordDetachedData(deps);
+
   // 解除不再使用的依赖
   useCommitEffect(() => {
     map.forEach((unsub, d) => {
@@ -161,7 +169,7 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
 
   // 需要放在下面更新 model 的 effect 之前，先补上期间的变更，避免用旧的值覆盖 model
   useReattach(detachedRef, detach, () => {
-    const { state, depStates } = detachedDataRef.current as NonNullable<typeof detachedDataRef.current>;
+    const { model: detachedModel, state, seq, depStates } = detachedDataRef.current as NonNullable<typeof detachedDataRef.current>;
     detachedDataRef.current = undefined;
     const currentModel = modelRef.current as FemoModel<S>;
     withOrder(orderRef.current, () => {
@@ -170,11 +178,13 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     });
 
     const s = currentModel();
-    if (!Object.is(s, state)) {
+    const { changed } = getRecord(currentModel);
+    const modelChanged = Object.is(detachedModel, currentModel) ? changed > seq : !Object.is(s, state);
+    if (modelChanged && !Object.is(s, noticeChangeRef.current)) {
       subscribeCallback(s);
     }
-    // 依赖在期间有变更，则重新计算
-    if (Array.from(map.keys()).some((d) => !Object.is(d(), depStates.get(d)))) {
+    // 依赖在期间有变更，则重新计算。如果 model 在这之后又更新了，以 model 为准
+    if (Array.from(map.keys()).some((d) => !Object.is(d(), depStates.get(d)) && getRecord(d).changed > changed)) {
       staleRef.current = true;
       refresh({});
     }
@@ -184,6 +194,11 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   // 因为很可能有副作用，所以放 useEffect
   useEffect(() => {
     if (keepSilentRef.current) return;
+    // 数据已经过期，等重新计算后再通知
+    if (staleRef.current) {
+      skippedRef.current += 1;
+      return;
+    }
     // noticeChangeRef.current 的变化来源
     // 1. 依赖变更
     // 2. 依赖里面有 dep model，依赖的 dep model 变更
@@ -194,7 +209,7 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     runtimeVar.runtimeFromDerived = true;
     (modelRef.current as FemoModel<S>).race(noticeChangeRef.current, defaultReducer, subscribeCallback);
     runtimeVar.runtimeFromDerived = false;
-  }, [noticeChangeRef.current]);
+  }, [noticeChangeRef.current, skippedRef.current]);
 
   return [keepSilentRef.current ? modelRef.current() : noticeChangeRef.current]
 }

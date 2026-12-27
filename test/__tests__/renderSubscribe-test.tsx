@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { flushSync } from 'react-dom';
 import { FemoModel } from '../../index';
 import {
   glue, useBatchDerivedModel, useDerivedModel, useDerivedState, useDerivedStateToModel, useDerivedStateWithModel, useModel, useSubscribe,
@@ -753,5 +754,250 @@ test('continuous updates of useModel after subscriptions are restored', async ()
   [1, 2, 3].forEach((value) => {
     act(() => { model(value); });
     expect(container.textContent).toBe(`${value}`);
+  });
+});
+
+describe('restore subscriptions', () => {
+  const testActivity = Activity ? test : test.skip;
+
+  const renderInActivity = (Child: React.FC, initialMode: 'visible' | 'hidden' = 'hidden') => {
+    let setMode: (mode: 'visible' | 'hidden') => void = () => undefined;
+    // 引用不变，切换 mode 时不会因为父组件刷新而重新渲染
+    const child = <Child />;
+    const App = () => {
+      const [mode, updateMode] = React.useState(initialMode);
+      setMode = updateMode;
+      return <Activity mode={mode}>{child}</Activity>;
+    };
+    const { container } = render(<App />);
+    return {
+      container,
+      toggle: async (mode: 'visible' | 'hidden') => {
+        act(() => setMode(mode));
+        await wait(20);
+      },
+    };
+  };
+  // 首次就隐藏，并且订阅已经被回收
+  const renderReclaimed = async (Child: React.FC) => {
+    const result = renderInActivity(Child);
+    await waitFor(() => uncommittedSet.size > 0);
+    await waitForReclaim();
+    return result;
+  };
+
+  testActivity('later update of the model is not overwritten by control', async () => {
+    const model = glue(0);
+    const control = glue<any>({ loading: true, successful: false });
+    const { container, toggle } = await renderReclaimed(() => <>{useModel(model, undefined, [], { control })[0]}</>);
+    control({ loading: false, successful: true, data: 1 });
+    model(5);
+    await toggle('visible');
+    expect(container.textContent).toBe('5');
+    expect(model()).toBe(5);
+  });
+
+  testActivity.each([[false], [true]])('later update of the model is not overwritten by derived state, keepSilent: %s', async (keepSilent) => {
+    const model = glue(0);
+    const dep = glue(1);
+    const { container, toggle } = await renderReclaimed(() => {
+      // keepSilent 时自身不刷新，需要搭配 useModel 使用
+      useModel(model);
+      return <>{useDerivedStateWithModel(model, () => dep() * 10, [dep], true, keepSilent)[0]}</>;
+    });
+    dep(2);
+    model(5);
+    await toggle('visible');
+    expect(container.textContent).toBe('5');
+    expect(model()).toBe(5);
+    // 之后仍然响应依赖的变更
+    act(() => { dep(3); });
+    await waitFor(() => container.textContent === '30');
+  });
+
+  testActivity('data of control is kept when it is loading again', async () => {
+    const model = glue(0);
+    const control = glue<any>({ loading: true, successful: false });
+    const { container, toggle } = await renderReclaimed(() => {
+      const [state, , { loading }] = useModel(model, undefined, [], { control });
+      return <>{`${state}:${loading}`}</>;
+    });
+    control({ loading: false, successful: true, data: 1 });
+    control({ loading: true, successful: false });
+    await toggle('visible');
+    expect(container.textContent).toBe('1:true');
+  });
+
+  testActivity('components sharing the model are refreshed by control of a later one', async () => {
+    const model = glue(0);
+    const control = glue<any>({ loading: true, successful: false });
+    const First = () => <>{useModel(model)[0]}/</>;
+    const Second = () => <>{useModel(model, undefined, [], { control })[0]}</>;
+    const { container, toggle } = await renderReclaimed(() => <><First /><Second /></>);
+    control({ loading: false, successful: true, data: 1 });
+    await toggle('visible');
+    expect(container.textContent).toBe('1/1');
+  });
+
+  testActivity('outdated derived state is not notified', async () => {
+    const model = glue(0);
+    const dep = glue(1);
+    const notices: number[] = [];
+    model.onChange((s) => { notices.push(s); });
+    const { container, toggle } = await renderReclaimed(() => (
+      <>{useDerivedStateWithModel(model, () => dep() * 10, [dep])[0]}</>
+    ));
+    dep(2);
+    await toggle('visible');
+    expect(container.textContent).toBe('20');
+    expect(notices).toEqual([20]);
+  });
+
+  testActivity('derived state is notified even if the recalculated value is the same', async () => {
+    const model = glue(0);
+    const dep = glue(1);
+    const notices: number[] = [];
+    model.onChange((s) => { notices.push(s); });
+    const { toggle } = await renderReclaimed(() => (
+      <>{useDerivedStateWithModel(model, () => (dep() > 0 ? 10 : 20), [dep])[0]}</>
+    ));
+    dep(2);
+    await toggle('visible');
+    expect(notices).toEqual([10]);
+    expect(model()).toBe(10);
+  });
+
+  testActivity('callbacks run once when subscriptions are restored in a callback', async () => {
+    const model = glue(0);
+    const calls: string[] = [];
+    let setMode: (mode: 'visible' | 'hidden') => void = () => undefined;
+    const Child = () => <>{useModel(model)[0]}</>;
+    const App = () => {
+      const [mode, updateMode] = React.useState<'visible' | 'hidden'>('visible');
+      setMode = updateMode;
+      return <Activity mode={mode}><Child /></Activity>;
+    };
+    const { container } = render(<App />);
+    await wait(10);
+    act(() => setMode('hidden'));
+    await wait(10);
+    model.onChange((s) => {
+      calls.push(`a${s}`);
+      if (s === 1) flushSync(() => setMode('visible'));
+    });
+    model.onChange((s) => { calls.push(`b${s}`); });
+    model(1);
+    await waitFor(() => container.textContent === '1');
+    expect(calls).toEqual(['a1', 'b1']);
+  });
+
+  testActivity('data which is already rendered while hidden does not cause another render', async () => {
+    const model = glue(0);
+    let count = 0;
+    const { container, toggle } = await renderReclaimed(() => {
+      const [state, , { loading }] = useModel(model, () => later(1, RECLAIM_TIME * 3), []);
+      count += 1;
+      return <>{`${state}:${loading}`}</>;
+    });
+    await waitFor(() => model() === 1);
+    await wait(20);
+    count = 0;
+    await toggle('visible');
+    expect(container.textContent).toBe('1:false');
+    expect(count).toBe(0);
+  });
+
+  testActivity('derived state which is already rendered while hidden does not cause another render', async () => {
+    let count = 0;
+    let setId: (id: number) => void = () => undefined;
+    const { container, toggle } = await renderReclaimed(() => {
+      const [id, updateId] = React.useState(1);
+      setId = updateId;
+      const [state] = useDerivedState(() => id * 10, [id]);
+      count += 1;
+      return <>{state}</>;
+    });
+    act(() => setId(2));
+    await wait(20);
+    count = 0;
+    await toggle('visible');
+    expect(container.textContent).toBe('20');
+    expect(count).toBe(0);
+  });
+
+  // 逐个恢复时不能每次都扫描全部订阅。比较扫描次数，不依赖耗时
+  testActivity('restoring many subscriptions of a model does not scan all of them every time', async () => {
+    const model = glue(0);
+    const Row = () => <i>{useModel(model)[0]}</i>;
+    const rows = Array.from({ length: 200 }).map((_, i) => <Row key={`${i + 1}`} />);
+    const { container, toggle } = renderInActivity(() => <>{rows}</>, 'visible');
+    await toggle('hidden');
+    const spy = jest.spyOn(Array, 'from');
+    const isCallbacks = ([list]: any[]) => list instanceof Set && list.size > 100;
+    await toggle('visible');
+    const scans = spy.mock.calls.filter(isCallbacks).length;
+    spy.mockRestore();
+    expect(scans).toBeLessThan(5);
+    act(() => { model(1); });
+    expect(container.textContent).toBe('1'.repeat(200));
+  });
+});
+
+test('switch the model back while a request is pending', async () => {
+  const a = glue(0);
+  const b = glue(100);
+  let commits = 0;
+  let setModel: (model: FemoModel<number>) => void = () => undefined;
+  let update: FemoModel<number> = a;
+  const App = () => {
+    const [{ model }, updateModel] = React.useState({ model: a });
+    setModel = (m) => updateModel({ model: m });
+    const [state, clonedModel] = useModel(model);
+    update = clonedModel;
+    React.useLayoutEffect(() => { commits += 1; });
+    return <>{state}</>;
+  };
+  const { container } = render(<App />);
+  const request = update.race(later(7, 40));
+  await wait(5);
+  act(() => setModel(b));
+  act(() => setModel(a));
+  await wait(5);
+  commits = 0;
+  await request;
+  await waitFor(() => container.textContent === '7');
+  await wait(10);
+  expect(commits).toBe(1);
+  // 复用了回调，切换后仍然能响应更新
+  act(() => { a(8); });
+  expect(container.textContent).toBe('8');
+  act(() => { a(9); });
+  expect(container.textContent).toBe('9');
+});
+
+describeConcurrent('switch the model back before the new one is committed', () => {
+  test('still responds to updates', async () => {
+    const a = glue(0);
+    const b = glue(100);
+    const { block, release, Blocker } = genBlocker();
+    let setModel: (model: FemoModel<number>) => void = () => undefined;
+    const Child = ({ model }: { model: FemoModel<number> }) => <>{useModel(model)[0]}</>;
+    const App = () => {
+      const [{ model }, updateModel] = React.useState({ model: a });
+      setModel = (m) => updateModel({ model: m });
+      return <><Child model={model} /><Suspense fallback="">{model === b ? <Blocker /> : null}</Suspense></>;
+    };
+    const { container } = render(<Suspense fallback=""><App /></Suspense>);
+    block();
+    startTransition(() => setModel(b));
+    await wait(20);
+    act(() => setModel(a));
+    await wait(20);
+    release();
+    await wait(20);
+    [1, 2].forEach((value) => {
+      act(() => { a(value); });
+      expect(container.textContent).toBe(`${value}`);
+    });
   });
 });

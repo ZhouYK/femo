@@ -9,8 +9,9 @@ import {
 } from './constants';
 import genRaceQueue, { ErrorFlag, errorFlags, promiseDeprecatedError } from './genRaceQueue';
 import runtimeVar, { RuntimeUpdateOrigin } from './runtimeVar';
-import subscribe from './subscribe';
+import subscribe, { sortCallbacks } from './subscribe';
 import { callbackToModelsMap, modelToCallbacksMap, modelToRacePromisesMap, racePromiseToSetMap } from './unsubscribe';
+import { genRecord, nextSeq, recordKey } from './updateRecord';
 
 export const defaultReducer = (_state: any, data: any) => data;
 export const defaultReducerLast = (state: any, _data: any) => state;
@@ -123,6 +124,12 @@ function glue(...args: any[]) {
 
   let glueState = initState;
   let glueConfig = defaultGlueConfig;
+  const record = genRecord();
+  const setState = (data: any) => {
+    glueState = data;
+    record.changed = nextSeq();
+    if (data?.successful === true) record.success = { seq: record.changed, data: data.data };
+  };
 
 
   let fn: any;
@@ -169,8 +176,9 @@ function glue(...args: any[]) {
 
         const onUpdateListenTypeCallback: Callback[] = [];
         const cbs = modelToCallbacksMap.get(fn) as Set<Callback>;
+        sortCallbacks(cbs);
         if (!(Object.is(data, glueState))) {
-          glueState = data;
+          setState(data);
           cbs?.forEach((callback) => {
             if (callback !== mutedCallback) {
               if (callbackToModelsMap.has(callback)) {
@@ -224,7 +232,7 @@ function glue(...args: any[]) {
         if (!isOwn) runtimeVar.runtimeUpdateOrigin = outerUpdateOrigin;
       }
     } else if (!(Object.is(data, glueState))) {
-        glueState = data;
+      setState(data);
     }
   };
 
@@ -508,6 +516,8 @@ function glue(...args: any[]) {
     configurable: true,
     enumerable: true,
   });
+
+  Object.defineProperty(fn, recordKey, { value: record });
 
   return fn;
 }

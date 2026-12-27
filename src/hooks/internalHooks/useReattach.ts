@@ -1,11 +1,18 @@
-import { MutableRefObject, useEffect, useRef } from 'react';
+import { MutableRefObject, useEffect, useRef, useState } from 'react';
 import { isServer, track, Uncommitted, untrack } from '../../core/reclaim';
+import { nextOrder } from '../../core/subscribe';
 import useCommitEffect from './useCommitEffect';
 
 // false：已订阅；cleanup：effect 的 cleanup 之后；uncommitted：一直没有提交，订阅已经被回收（或者在服务端，没有订阅）
 export type Detached = false | 'cleanup' | 'uncommitted';
 
 export const useDetachedRef = () => useRef<Detached>(isServer ? 'uncommitted' : false);
+
+// 恢复订阅时使用的顺序。没有 window 的环境首次渲染时不会订阅，所以在渲染时就要占用序号
+export const useOrderRef = () => {
+  const [order] = useState(nextOrder);
+  return useRef(order);
+};
 
 /**
  * 渲染时订阅的组件，需要先登记，一直没有提交则回收。
@@ -42,16 +49,17 @@ export const useReclaim = (detachedRef: MutableRefObject<Detached>, detach: () =
  * 在 cleanup 中解除的订阅（或者一直没有提交而被回收的），需要在 effect 重新执行时恢复。
  * @param detachedRef 由 useDetachedRef 创建。不为 false 时，渲染中不应该再新增订阅，否则组件如果直接被销毁，订阅会无法清理
  * @param onDetach 解除订阅时执行
- * @param onReattach 需要恢复订阅时执行
+ * @param onReattach 需要恢复订阅时执行，参数是恢复之前的状态
  */
-const useReattach = (detachedRef: MutableRefObject<Detached>, onDetach: () => void, onReattach: () => void) => {
+const useReattach = (detachedRef: MutableRefObject<Detached>, onDetach: () => void, onReattach: (from: Detached) => void) => {
   const handlersRef = useRef({ onDetach, onReattach });
   handlersRef.current = { onDetach, onReattach };
 
   const reattach = () => {
-    if (!detachedRef.current) return;
+    const from = detachedRef.current;
+    if (!from) return;
     detachedRef.current = false;
-    handlersRef.current.onReattach();
+    handlersRef.current.onReattach(from);
   };
 
   // 提交后立即恢复。useEffect 可能会延后执行，这之间的更新不能及时显示
