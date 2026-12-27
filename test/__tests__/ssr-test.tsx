@@ -5,7 +5,7 @@ import * as React from 'react';
 import * as ReactDOMServer from 'react-dom/server';
 import { Writable } from 'stream';
 import {
-  FemoModel, glue, useBatchDerivedModel, useDerivedModel, useDerivedState, useDerivedStateWithModel, useModel, useSubscribe,
+  FemoModel, glue, useBatchDerivedModel, useDerivedModel, useDerivedState, useDerivedStateWithModel, useModel, useSubscribe, SuspenseProvider,
 } from '../../src';
 import { pendingSet, serverReleaseConfig } from '../../src/core/serverRelease';
 import { callbackToModelsMap, modelToCallbacksMap } from '../../src/core/unsubscribe';
@@ -136,7 +136,7 @@ describe('SSR', () => {
           next();
         },
       });
-      const stream = renderToPipeableStream(<React.Suspense fallback="loading"><Child /></React.Suspense>, {
+      const stream = renderToPipeableStream(<SuspenseProvider><React.Suspense fallback="loading"><Child /></React.Suspense></SuspenseProvider>, {
         onAllReady: () => stream.pipe(writable),
         onError: reject,
       });

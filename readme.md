@@ -20,7 +20,7 @@ yarn add femo
 
 需要 React 16.8 及以上版本，目前在 React 17、18、19 下进行自动化测试。
 
-> ⚠️ 暂不建议在服务端渲染（SSR）中使用 femo 的 hook，不同请求之间可能会串用数据，详见<a href="#ssr">服务端渲染</a>。
+> ⚠️ 暂不建议在服务端渲染（SSR）中使用 femo 的 hook，组件外的 model 会被所有请求共享，详见<a href="#ssr">服务端渲染</a>。
 
 ---
 ## 在react中使用
@@ -693,6 +693,7 @@ const List = () => {
 ### <span id="HOC">HOC</span>
 
 - <a href="#Inject">Inject</a>
+- <a href="#SuspenseProvider">SuspenseProvider</a>
 
 ### <span id="Inject">Inject</span>
 
@@ -716,6 +717,27 @@ const List = ({ suspenseKeys }) => {
 export default Inject(List)(1);
 ```
 
+### <span id="SuspenseProvider">SuspenseProvider</span>
+
+在服务端渲染中使用 suspense.key 时，为每个请求提供单独的缓存，避免不同的请求串用数据。需要放在 Suspense 外层，并且每个请求渲染一个：
+
+```jsx
+import { Suspense } from 'react';
+import { SuspenseProvider } from 'femo';
+
+const App = () => (
+  <SuspenseProvider>
+    <Suspense fallback="加载中">
+      <List />
+    </Suspense>
+  </SuspenseProvider>
+);
+```
+
+- 服务端没有使用 SuspenseProvider 时，使用 suspense.key 发起异步请求会报错。如果外层有 Suspense，服务端会输出 fallback，由浏览器重新加载
+- Inject 自带 SuspenseProvider，使用 Inject 生成的 key 时不需要再添加
+- 在浏览器中不起作用，可以保留
+
 ## 补充说明
 
 ### <span id="options">options</span>
@@ -727,6 +749,23 @@ export interface SuspenseOptions {
   persist?: boolean; // 默认false。false：只在第一次渲染时使用suspense能力；true：一直使用suspense能力
 }
 ```
+
+请求结果会按 key 和依赖缓存。如果组件在加载过程中离开了页面，它的结果会留在缓存中，<strong>之后 key 和依赖都相同的组件会直接使用这个结果，不会重新请求</strong>。因此请求用到的参数（比如用户 id）需要放到依赖或者 key 中：
+
+```js
+// ❌ 加载用户 1 时切换到用户 2，可能会显示用户 1 的数据
+useModel(null, () => getUser(id), [], { suspense: { key: 'user' } });
+
+// ✅ 参数放到依赖中
+useModel(null, () => getUser(id), [id], { suspense: { key: 'user' } });
+
+// ✅ 参数放到 key 中
+useModel(null, () => getUser(id), [], { suspense: { key: `user-${id}` } });
+```
+
+也可以使用 <a href="#Inject">Inject</a> 生成的 key，每个组件实例都不一样。
+
+在服务端渲染时使用，需要添加 <a href="#SuspenseProvider">SuspenseProvider</a>。
 
 #### onChange
 
@@ -776,7 +815,8 @@ const [state] = useModel(initState, service, deps, {
 hook 会在渲染时订阅 model，服务端渲染没有卸载，所以没有挂载的订阅会在约 10 秒后自动解除，不会一直残留（3.3.3 及更早的版本每次渲染都会残留，造成内存泄漏）。如果请求超过 10 秒才完成，对应的 onChange、onUpdate 不会执行。
 
 但是 femo 还不支持按请求隔离数据，在服务端使用时需要注意：
-- <strong>不要使用 suspense.key（包括已废弃的 suspenseKey）</strong>。请求结果按 key 缓存在模块中，后一个请求可能会得到前一个请求的数据
+- 使用 suspense.key（包括已废弃的 suspenseKey）时，需要添加 <a href="#SuspenseProvider">SuspenseProvider</a>，否则会报错（3.3.4 及更早的版本中，不同的请求可能会串用数据）。React 17 的服务端渲染不支持 Suspense，不要使用 suspense.key
+- 服务端的数据不会传给浏览器，水合时会重新请求
 - 定义在模块中的 model 会被所有请求共享，不要用它存放用户相关的数据
 - genRegister 返回的 useRegister 会在渲染时注册 model，服务端不会自动注销
 

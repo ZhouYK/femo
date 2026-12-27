@@ -5,14 +5,10 @@ import {
   promiseDeprecatedFromLocalServicePure,
   pureServiceKey
 } from '../../core/constants';
+import { isRaceError } from '../../core/genRaceQueue';
+import { CustomerPromise, SuspenseCache, useSuspenseCache } from '../../core/suspenseCache';
 import { isAsync, isModel } from '../../tools';
 import { runtimePromiseDeprecatedVarAssignment } from './useCloneModel';
-
-type CustomerPromise<T = any> = { success?: boolean; data?: T; }  & Promise<T>;
-
-
-const cache: Map<string, CustomerPromise> = new Map();
-const cacheDeps: Map<string, any[] | undefined> = new Map();
 
 const depsDifferent = (source: any[] = [], target: any[] = []) => {
   if ((source ?? []).length !== (target ?? []).length) return true;
@@ -43,9 +39,18 @@ const getDifferentIndex = (source: any[] = [], target: any[] = []) => {
   return res;
 }
 
+// 服务端渲染时，没有单独的缓存就不能挂起：共用缓存会让不同的请求串用数据
+const checkSuspenseCache = (type: SuspenseCache['type'], key: string, result: any) => {
+  if (type !== 'missing') return;
+  // 请求已经发出，避免失败时出现未处理的异常
+  Promise.resolve(result).catch(() => undefined);
+  throw new Error(`femo: 服务端渲染时使用 suspense.key（${key}），需要在 Suspense 外层添加 SuspenseProvider，每个请求渲染一个`);
+};
+
 const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, service?: Service<T, D>, deps?: any[], options?: ServiceOptions): [LocalService<T, D>] => {
   const { suspenseKey, suspense, control, autoLoad, } = options || {};
   const susKey = suspenseKey || suspense?.key;
+  const { type: cacheType, promises: cache, deps: cacheDeps } = useSuspenseCache();
   const depsRef = useRef<any[] | undefined>(deps);
   const serviceRef = useRef(service);
   serviceRef.current = service;
@@ -117,7 +122,13 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
       const result = service(clonedModel(), undefined, []);
       if (isAsync(result)) {
         if (susKey) {
-          const p: CustomerPromise = clonedModel.race(result).then((data) => {
+          checkSuspenseCache(cacheType, susKey, result);
+          let request: Promise<any> = clonedModel.race(result);
+          if (cacheType === 'scoped') {
+            // 组件外的 model 会被多个请求共享。被其他请求竞争掉时，仍然使用自己的数据
+            request = request.catch((err) => (isRaceError(err) ? result : Promise.reject(err)));
+          }
+          const p: CustomerPromise = request.then((data) => {
             p.success = true;
             p.data = data;
           }).catch((err) => {
@@ -153,6 +164,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
         if (autoLoad) {
           const result = service(clonedModel(), undefined, getDifferentIndex(depsRef.current, deps));
           if (isAsync(result)) {
+            if (susPersist && susKey) checkSuspenseCache(cacheType, susKey, result);
             const p = clonedModel.race(result);
             if (susPersist && susKey) {
               const tmpP: CustomerPromise = p.then((data) => {

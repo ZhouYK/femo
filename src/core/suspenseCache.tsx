@@ -1,0 +1,51 @@
+import * as React from 'react';
+import { isServer } from './serverRelease';
+
+export type CustomerPromise<T = any> = { success?: boolean; data?: T; }  & Promise<T>;
+
+export interface SuspenseCache {
+  // shared：所有组件共用；scoped：只属于一次服务端渲染；missing：服务端渲染时没有使用 SuspenseProvider，不会写入
+  type: 'shared' | 'scoped' | 'missing';
+  promises: Map<string, CustomerPromise>;
+  deps: Map<string, any[] | undefined>;
+}
+
+const createCache = (type: SuspenseCache['type']): SuspenseCache => ({ type, promises: new Map(), deps: new Map() });
+const sharedCache = createCache('shared');
+const missingCache = createCache('missing');
+
+// React Server Components 中没有 createContext，但是可以引入 femo 读取 model，所以不能在加载时报错
+const SuspenseCacheContext = React.createContext ? React.createContext<SuspenseCache | null>(null) : null;
+
+// React 17 没有 useSyncExternalStore，它的服务端渲染也不支持 Suspense。
+// 这里用 toString 是为了避免打包工具在 React 17 下提示找不到这个导出
+const useSyncExternalStore = (React as any)['useSyncExternalStore'.toString()];
+const subscribeNothing = () => () => undefined;
+
+/**
+ * 没有 window 不一定是在服务端渲染（比如 Ink），而服务端渲染时一定会调用 getServerSnapshot。
+ * 判断条件在运行期间不会变化，所以 hook 的数量是固定的
+ */
+const useServerRendering: () => boolean = isServer && useSyncExternalStore
+  ? () => useSyncExternalStore(subscribeNothing, () => false, () => true)
+  : () => false;
+
+export const useSuspenseCache = (): SuspenseCache => {
+  const scopedCache = React.useContext(SuspenseCacheContext as React.Context<SuspenseCache | null>);
+  if (!useServerRendering()) return sharedCache;
+  return scopedCache || missingCache;
+};
+
+/**
+ * 在服务端为每次渲染提供单独的缓存，避免不同的请求串用数据。浏览器中仍然使用共用的缓存：
+ * 首次渲染被挂起时，外层组件的状态也可能被丢弃，缓存放在状态中会导致重复请求
+ */
+const SuspenseProvider: React.FC<{ children?: React.ReactNode; }> = (props) => {
+  // eslint-disable-next-line react/prop-types
+  const { children } = props;
+  const Context = SuspenseCacheContext as React.Context<SuspenseCache | null>;
+  const [cache] = React.useState(() => createCache('scoped'));
+  return <Context.Provider value={cache}>{children}</Context.Provider>;
+};
+
+export default SuspenseProvider;

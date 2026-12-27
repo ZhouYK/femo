@@ -5,7 +5,7 @@ import { JSDOM } from 'jsdom';
 import * as React from 'react';
 // 加载时还没有 window，但是之后会提交组件，和 Ink、react-test-renderer 的情况一致
 import {
-  FemoModel, glue, useDerivedModel, useDerivedState, useDerivedStateWithModel, useModel, useSubscribe,
+  FemoModel, glue, useDerivedModel, useDerivedState, useDerivedStateWithModel, useModel, useSubscribe, SuspenseProvider,
 } from '../../src';
 import { pendingSet, serverReleaseConfig } from '../../src/core/serverRelease';
 import { callbackToModelsMap } from '../../src/core/unsubscribe';
@@ -33,7 +33,8 @@ describe('commit without window', () => {
       const container = window.document.createElement('div');
       if (createRoot) {
         const root = createRoot(container);
-        root.render(element);
+        // 同步挂载：否则机器繁忙时，可能还没有挂载就到了解除订阅的时间
+        ReactDOM.flushSync(() => root.render(element));
         return { container, unmount: () => root.unmount() };
       }
       ReactDOM.render(element, container);
@@ -108,6 +109,23 @@ describe('commit without window', () => {
     model([list[0]]);
     await wait();
     expect(container.textContent).toBe('a');
+    unmount();
+    await wait();
+  });
+
+  test.each<[string, React.FC]>([
+    ['without SuspenseProvider', ({ children }) => <>{children}</>],
+    ['with SuspenseProvider', ({ children }) => <SuspenseProvider>{children}</SuspenseProvider>],
+  ])('suspense %s', async (name, Wrapper) => {
+    const service = jest.fn(() => wait(5).then(() => 'a'));
+    const Child = () => <>{useModel('', service, [], { suspense: { key: `no-window ${name}` } })[0]}</>;
+    // Wrapper 在 Suspense 里面，挂起时会丢弃它的状态
+    const { container, unmount } = mount(<React.Suspense fallback="loading"><Wrapper><Child /></Wrapper></React.Suspense>);
+    expect(container.textContent).not.toBe('a');
+    // React 19 会延迟显示挂起后的内容
+    await wait(600);
+    expect(container.textContent).toBe('a');
+    expect(service).toBeCalledTimes(1);
     unmount();
     await wait();
   });
