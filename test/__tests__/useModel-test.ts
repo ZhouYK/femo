@@ -1,8 +1,8 @@
 import useModel from '../../src/hooks/useModel';
 import useIndividualModel from '../../src/hooks/useIndividualModel';
-import { act, renderHook, testKnownIssue } from "../utils/react";
+import { act, renderHook } from "../utils/react";
 import glue from "../../src/core/glue";
-import {useState} from "react";
+import {useEffect, useState} from "react";
 import { RacePromise, Service, ServiceControl } from "../../index";
 
 const model = glue(0);
@@ -1506,7 +1506,7 @@ describe('useModel test', () => {
 
     const { result, unmount } = renderHook(() => {
       const [count, updateCount] = useState(0);
-      const [age, ageModel, {
+      const [age,, {
         service: ageService,
       }] = useModel(0, service as Service<number>, [count], {
         autoLoad: false,
@@ -1514,7 +1514,6 @@ describe('useModel test', () => {
 
       return {
         age,
-        ageModel,
         ageService,
         count,
         updateCount
@@ -1539,7 +1538,7 @@ describe('useModel test', () => {
     })
 
     expect(result.current.count).toBe(1);
-    expect(result.current.ageModel()).toBe(100);
+    expect(result.current.age).toBe(100);
     expect(service.mock.calls.length).toBe(1);
 
     act(() => {
@@ -1547,22 +1546,81 @@ describe('useModel test', () => {
     })
   })
 
-  // service 返回同步数据时，model 已更新但组件没有重新渲染
-  testKnownIssue({
-    when: true, issue: 'sync service does not rerender', expected: 100, received: 0,
-  }, 'useModel rerender after sync service', () => {
+  test('useModel rerender after sync service', () => {
+    const model = glue(0);
+    const onCommit = jest.fn();
     const { result } = renderHook(() => {
-      const [age, ageModel, { service }] = useModel(0, (s: number, data?: number) => data ?? s, [], {
+      const [age, ageModel, { service, loading, successful }] = useModel(model, (s: number, data?: number) => data ?? s, [], {
         autoLoad: false,
       });
-      return { age, ageModel, service };
+      // 统计提交次数。React 在状态没有变化时，可能会执行一次组件函数再放弃更新
+      useEffect(() => { onCommit(); });
+      return { age, ageModel, service, loading, successful };
     });
+    const { result: other } = renderHook(() => useModel(model)[0]);
+    onCommit.mockClear();
 
     act(() => {
       result.current.service(100);
     });
-    // 放在前面，确保失败的原因是没有重新渲染，而不是数据没有更新
-    if (result.current.ageModel() !== 100) throw new Error('model is not updated');
-    expect(result.current.age).toBe(100);
+    expect(result.current).toMatchObject({ age: 100, loading: false, successful: false });
+    expect(other.current).toBe(100);
+    expect(onCommit).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      result.current.ageModel.race(200);
+    });
+    expect(result.current.age).toBe(200);
+    expect(other.current).toBe(200);
+    expect(onCommit).toHaveBeenCalledTimes(2);
+
+    // 数据没有变化时不需要刷新
+    act(() => {
+      result.current.service(200);
+    });
+    expect(onCommit).toHaveBeenCalledTimes(2);
+  });
+
+  test('sync service cancels the pending request', async () => {
+    const { result } = renderHook(() => {
+      const [age, , { service, loading }] = useModel(0, (s: number, data?: any) => data ?? s, [], {
+        autoLoad: false,
+      });
+      return { age, service, loading };
+    });
+
+    let request: any;
+    act(() => {
+      request = result.current.service(new Promise((resolve) => { setTimeout(() => resolve(1), 20); }));
+      request.catch(() => undefined);
+    });
+    expect(result.current).toMatchObject({ age: 0, loading: true });
+
+    act(() => {
+      result.current.service(2);
+    });
+    expect(result.current).toMatchObject({ age: 2, loading: false });
+    await expect(request).rejects.toBeDefined();
+    expect(result.current).toMatchObject({ age: 2, loading: false });
+  });
+
+  test('useModel autoLoad with sync service', () => {
+    const onChange = jest.fn();
+    const onRender = jest.fn();
+    const { result, unmount } = renderHook(() => {
+      const [count, updateCount] = useState(1);
+      const [age] = useModel(0, () => count * 10, [count], { onChange });
+      onRender(age);
+      return { age, updateCount };
+    });
+    expect(result.current.age).toBe(10);
+    act(() => {
+      result.current.updateCount(2);
+    });
+    expect(result.current.age).toBe(20);
+    // 渲染时执行 service，拿到的始终是最新的数据
+    onRender.mock.calls.forEach(([age]) => expect(age).not.toBe(0));
+    expect(onChange.mock.calls).toEqual([[10, 0], [20, 10]]);
+    unmount();
   });
 });

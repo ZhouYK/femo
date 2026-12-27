@@ -189,11 +189,19 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
       return model(res);
     };
 
+    const raceWithStatus = (r: any, customMutedCallback?: Callback) => {
+      const async = isAsync(r);
+      // 只有异步数据才静默订阅的回调，因为 loading 变更会刷新组件
+      // 同步数据的 loading 等状态可能没有变化，需要靠订阅的回调来刷新
+      const muted = customMutedCallback || (async ? mutedCallback : undefined);
+      return statusHandleFn(model.race(r, defaultReducer, muted as Callback), async);
+    };
+
     Object.setPrototypeOf(fn, model);
     fn.race = (...args: any[]) => {
       // @ts-ignore
       const r = model.preTreat(...args);
-      return runtimePromiseDeprecatedVarAssignment(() => statusHandleFn(model.race(r, defaultReducer, args[2] || mutedCallback), isAsync(r)), promiseDeprecatedFromClonedModel);
+      return runtimePromiseDeprecatedVarAssignment(() => raceWithStatus(r, args[2]), promiseDeprecatedFromClonedModel);
     };
 
     // 用于外部包装，便于赋值 runtimePromiseDeprecatedVarAssignment
@@ -201,7 +209,7 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
     fn.__race__ = (...args: any[]) => {
       // @ts-ignore
       const r = model.preTreat(...args);
-      return statusHandleFn(model.race(r, defaultReducer, args[2] || mutedCallback), isAsync(r));
+      return raceWithStatus(r, args[2]);
     }
     return fn;
   };
