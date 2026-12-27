@@ -8,15 +8,15 @@ import useReattach from '../internalHooks/useReattach';
 import useServerRelease from '../internalHooks/useServerRelease';
 
 const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (state: S) => S, deps: any[], callWhenInitial = true, keepSilent = false): [S] => {
-  const modelRef = useRef<FemoModel<S>>();
+  const modelRef = useRef<FemoModel<S> | undefined>(undefined);
 
   const noticeChangeRef = useRef<S>(model());
 
-  const unsubCallbackRef = useRef<() => void>();
+  const unsubCallbackRef = useRef<(() => void) | undefined>(undefined);
   const release = useServerRelease();
   const detachedRef = useRef(false);
   // cleanup 时（或者之后最近一次计算时）model 和依赖的值，用于 effect 重新执行时判断是否有变更
-  const detachedDataRef = useRef<{ state: S; depStates: Map<FemoModel<any>, any>; }>();
+  const detachedDataRef = useRef<{ state: S; depStates: Map<FemoModel<any>, any>; } | undefined>(undefined);
 
   const keepSilentRef = useRef(keepSilent);
   keepSilentRef.current = keepSilent;

@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import {
+  ErrorFlag,
   Callback,
   FemoModel,
   LoadingStatus,
@@ -12,7 +13,7 @@ import {
   promiseDeprecatedFromClonedModel, promiseDeprecatedFromLocalService,
   resolveCatchError,
 } from '../../core/constants';
-import { ErrorFlag, isRaceError, } from '../../core/genRaceQueue';
+import { isRaceError, } from '../../core/genRaceQueue';
 import { defaultReducer } from '../../core/glue';
 import runtimeVar from '../../core/runtimeVar';
 import { isAsync, isModel } from '../../tools';
@@ -59,10 +60,10 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
   const controlRef = useRef(control);
   controlRef.current = control;
   // cleanup 时 control 的值，用于判断之后是否有变更
-  const controlStateWhenDetachRef = useRef<ServiceControl>();
-  const cacheControlRef = useRef<FemoModel<ServiceControl>>();
-  const cacheControlOnChangeUnsub = useRef<() => void>();
-  const cacheModelRef = useRef<FemoModel<T>>();
+  const controlStateWhenDetachRef = useRef<ServiceControl | undefined>(undefined);
+  const cacheControlRef = useRef<FemoModel<ServiceControl> | undefined>(undefined);
+  const cacheControlOnChangeUnsub = useRef<(() => void) | undefined>(undefined);
+  const cacheModelRef = useRef<FemoModel<T> | undefined>(undefined);
   const underControl = useRef(false);
 
 

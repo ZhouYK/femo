@@ -61,15 +61,15 @@ const useModel = <S = any, D = any>(initState: FemoModel<S> | S | (() => S), ser
     updateState({});
   }, []);
 
-  const modelRef = useRef<typeof model>();
-  const offChangeRef = useRef<UnsubCallback>();
-  const offUpdateRef = useRef<UnsubCallback>();
-  const unsubRef = useRef<UnsubCallback>();
+  const modelRef = useRef<typeof model | undefined>(undefined);
+  const offChangeRef = useRef<UnsubCallback | undefined>(undefined);
+  const offUpdateRef = useRef<UnsubCallback | undefined>(undefined);
+  const unsubRef = useRef<UnsubCallback | undefined>(undefined);
   const callbackIdsRef = useRef<number[]>([]);
 
   const detachedRef = useRef(false);
   // cleanup 时的数据，用于 effect 重新执行时恢复
-  const detachedDataRef = useRef<{ model: FemoModel<S>; state: S; racePromises?: Set<RacePromise>; promises: RacePromise[]; }>();
+  const detachedDataRef = useRef<{ model: FemoModel<S>; state: S; racePromises?: Set<RacePromise>; promises: RacePromise[]; } | undefined>(undefined);
 
   const sta = model();
   const cachedOnChangeState = useRef(sta);

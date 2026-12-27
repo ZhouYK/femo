@@ -50,5 +50,6 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx tsc --noEmit -p .
+      - run: npm run check:types
       # prebuild 会先运行一遍测试
       - run: npm run build

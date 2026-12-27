@@ -4,7 +4,7 @@ import { isServer, Pending, pendingSet, track } from '../../core/serverRelease';
 const noop = () => undefined;
 
 const useRelease = () => {
-  const pendingRef = useRef<Pending>();
+  const pendingRef = useRef<Pending | undefined>(undefined);
   const mountedRef = useRef(false);
   useEffect(() => {
     mountedRef.current = true;

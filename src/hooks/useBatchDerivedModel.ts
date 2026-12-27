@@ -1,6 +1,6 @@
-import useBatchDerivedStateToModel, {DerivedSpace} from './rareHooks/useBatchDerivedStateToModel';
+import useBatchDerivedStateToModel from './rareHooks/useBatchDerivedStateToModel';
 import useModel from './useModel';
-import { FemoModel, LoadingStatus } from '../../index';
+import { DerivedSpace, FemoModel, LoadingStatus } from '../../index';
 
 
 const useBatchDerivedModel = <S , D extends DerivedSpace<S>[]>(initState: S | (() => S), ...derivedSpace: D): [S, FemoModel<S>, LoadingStatus] => {
