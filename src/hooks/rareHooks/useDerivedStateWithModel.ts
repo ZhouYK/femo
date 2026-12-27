@@ -39,11 +39,6 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   modelRef.current = model;
 
   const updateState = useCallback((s: S, silent = true) => {
-    // silent 是控制 deps 中 model 的变更刷新的
-    // 只有 deps 中的 model 才会是 false，这时允许刷新组件
-    if (!silent) {
-      refresh({});
-    }
     runtimeVar.runtimeFromDerived = true;
     noticeChangeRef.current = modelRef.current?.preTreat(s) as S;
     if (keepSilentRef.current) {
@@ -53,10 +48,14 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
         result = () => result;
       }
       modelRef.current?.silent(result);
-      runtimeVar.runtimeFromDerived = false;
-      return;
     }
     runtimeVar.runtimeFromDerived = false;
+    // silent 是控制 deps 中 model 的变更刷新的
+    // 只有 deps 中的 model 才会是 false，这时允许刷新组件
+    // 需要放在最后：React 17 可能会在这里同步渲染，要先写入最新的值
+    if (!silent) {
+      refresh({});
+    }
   }, []);
 
   const getDepStates = (ds: any[]) => {
