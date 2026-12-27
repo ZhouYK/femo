@@ -52,7 +52,6 @@ const subscribe = (deps: FemoModel<any>[], cb: Callback, callWhenSub = true, noC
   if (setDeps) {
     callback.__id = callbackCount.num;
     callbackCount.num += 1;
-    callback.__bind_type = runtimeVar.runtimeBindType;
     callback.__listen_type = runtimeVar.runtimeListenType;
     // 依赖与函数的映射
     const l = copyDeps.length;

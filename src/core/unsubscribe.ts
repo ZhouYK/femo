@@ -3,9 +3,10 @@ import { isArray } from '../tools';
 
 export const modelToCallbacksMap = new Map<FemoModel<any>, Set<Callback>>();
 export const callbackToModelsMap = new Map<Callback, Set<FemoModel<any>>>();
-// Set 前者表示 在 model change 回调中获取到的 race promises
-// Set 后者表示 在 model update 回调中获取到的 race promises
-export const modelToRacePromisesMap = new Map<FemoModel<any>, Set<RacePromise>>();
+// 以 model 为起点，在 onChange、onUpdate 回调中产生的 race promises
+export const modelToRacePromisesMap = new WeakMap<FemoModel<any>, Set<RacePromise>>();
+// race promise 所在的集合，用于在完成后删除
+export const racePromiseToSetMap = new WeakMap<RacePromise, Set<RacePromise>>();
 
 const unsubscribe = (targetDeps?: FemoModel<any>[], callback?: Callback | Callback[]) => {
   if (!targetDeps && !callback) {
@@ -42,10 +43,6 @@ const unsubscribe = (targetDeps?: FemoModel<any>[], callback?: Callback | Callba
         }
         if (cbs.size === 0) {
           modelToCallbacksMap.delete(model);
-          // 如果 model 对应的回调被清空了，则删除所有在回调中产生的 race promise
-          const v = modelToRacePromisesMap.get(model);
-          v?.clear();
-          modelToRacePromisesMap.delete(model);
         }
       }
     }

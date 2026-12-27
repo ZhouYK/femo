@@ -1,12 +1,14 @@
-import { BindType, FemoModel, ListenType, RacePromise } from '../../index';
+import { FemoModel, ListenType, RacePromise } from '../../index';
 import { promiseDeprecated, underModelCallbackContext } from './constants';
 import {ErrorFlag} from './genRaceQueue';
 
 export type RacePromiseContext = typeof underModelCallbackContext | string;
 
 export interface RuntimeUpdateOrigin {
-  updateType: 1; // 1 代表通过 useModel 更新（目前只有 useModel 才允许 service 更新）; 其他代表直接通过 model 更新；
-  callbackIds: number[]; // 回调函数的唯一标识（ onUpdate、onChange、subscribe 注册的 callback 的 id）
+  // 只有 useModel 的 service 引起的更新才有。useModel 的 onChange、onUpdate 只响应自己的 service，所以跟随更新传递，不需要订阅 model
+  model: FemoModel<any>; // 需要更新的 model
+  onChange: (state: any) => void;
+  onUpdate: (state: any) => void;
 }
 
 export interface RuntimeVar {
@@ -16,7 +18,6 @@ export interface RuntimeVar {
   runtimeUpdateOrigin: RuntimeUpdateOrigin | null;
   runtimeUpdateOriginId: number | null;
   runtimeBeginOriginId: number | null;
-  runtimeBindType: BindType;
   runtimeListenType: ListenType;
   runtimeRacePromisesCollectedSet: Set<RacePromise> | null;
   runtimeNoPreTreat: boolean;
@@ -30,7 +31,6 @@ const runtimeVar: RuntimeVar = {
   runtimeUpdateOrigin: null,
   runtimeUpdateOriginId: null,
   runtimeBeginOriginId: null,
-  runtimeBindType: 0,
   runtimeListenType: 0,
   runtimeRacePromisesCollectedSet: null,
   runtimeNoPreTreat: false,

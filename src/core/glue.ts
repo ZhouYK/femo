@@ -1,4 +1,4 @@
-import { BindType, Callback, FemoModel, HandleFunc, RacePromise } from '../../index';
+import { Callback, FemoModel, HandleFunc, RacePromise } from '../../index';
 import { composeReducer, isArray, isAsync, isDevelopment, isTagged, mergeCurToPre, tagPromise } from '../tools';
 import {
   defaultGlueConfig, GlueConflictPolicy,
@@ -10,7 +10,7 @@ import {
 import genRaceQueue, { ErrorFlag, errorFlags, promiseDeprecatedError } from './genRaceQueue';
 import runtimeVar, { RuntimeUpdateOrigin } from './runtimeVar';
 import subscribe from './subscribe';
-import { callbackToModelsMap, modelToCallbacksMap, modelToRacePromisesMap } from './unsubscribe';
+import { callbackToModelsMap, modelToCallbacksMap, modelToRacePromisesMap, racePromiseToSetMap } from './unsubscribe';
 
 export const defaultReducer = (_state: any, data: any) => data;
 export const defaultReducerLast = (state: any, _data: any) => state;
@@ -56,31 +56,12 @@ const makeRacePromiseDeprecated = (promise: RacePromise, beginId: number | null)
 }
 // 从统计中删除 race promise
 const deleteRacePromise = (promise: RacePromise) => {
-  modelToRacePromisesMap.forEach((value) => {
-    if (value.has(promise)) {
-      value.delete(promise);
-    }
-  })
+  racePromiseToSetMap.get(promise)?.delete(promise);
 }
 
 const isUnderModelCallbackContext = () => {
   return runtimeVar.runtimeRacePromiseContext === underModelCallbackContext;
 };
-
-//
-// const isUpdateFromUseModel = (updateType: number | undefined) => {
-//   // 1 就代表更新来自 useModel
-//   // 其他来自 model
-//   return updateType === 1;
-// }
-//
-// const isBoundByModel = (bindType: BindType | undefined) => {
-//   return bindType === 0;
-// };
-
-const isBoundByUseModel = (bindType: BindType | undefined) => {
-  return bindType === 1;
-}
 
 const isOnUpdateListenTypeCallback = (callback: Callback) => {
   return callback.__listen_type === 1;
@@ -139,31 +120,13 @@ function glue(...args: any[]) {
       // 更新可能是嵌套的（在其他 model 的回调里触发），结束时需要恢复成外层的上下文，而不是直接清空
       const outerRacePromiseContext = runtimeVar.runtimeRacePromiseContext;
       runtimeVar.runtimeRacePromiseContext = underModelCallbackContext;
+      const outerUpdateOrigin = runtimeVar.runtimeUpdateOrigin;
+      // useModel 的回调只响应自己的 model。service 中也可能更新其他 model，这时不能执行
+      const updateOrigin = outerUpdateOrigin?.model === fn ? outerUpdateOrigin : null;
+      // 回调里嵌套的更新不是由 service 直接引起的，不再传递
+      runtimeVar.runtimeUpdateOrigin = null;
       // 回调可能抛错，放在 finally 里保证上下文一定会恢复
       try {
-        // 需要根据更新类型来判断，是否执行相应的 callback
-        let updateType: any;
-        let callbackIds: any;
-        if (runtimeVar.runtimeUpdateOrigin) {
-          updateType = runtimeVar.runtimeUpdateOrigin.updateType;
-          callbackIds = runtimeVar.runtimeUpdateOrigin.callbackIds;
-          // 在当前 model 的回调里将 callbackIds 置为空数组。这样就能保证，只有第一层 model 才能拿得到 callbackIds
-          // 再往后的嵌套更新的 model 拿不到 callbackIds，因为这 callbackIds 本来就不是后面嵌套的 model 绑定的
-          // 后面嵌套的 model 如果走了 useModel 的更新，则能拿到自己的; 如果没有走，则 callbackIds 会一直为空
-          runtimeVar.runtimeUpdateOrigin = {
-            updateType,
-            callbackIds: [],
-          };
-        }
-
-        const isInvalidCallback = (caba: Callback) => {
-
-          const isBoundByUM = isBoundByUseModel(caba.__bind_type);
-          // 不管变更来自哪里，useModel 或者 model 本身，不是被 useModel 绑定的 callback 都会执行
-          // 那么不能执行的只看被 useModel 绑定的
-          return isBoundByUM && (!callbackIds?.length || callbackIds.indexOf(caba.__id as number) === -1);
-        }
-
         const onUpdateListenTypeCallback: Callback[] = [];
         const cbs = modelToCallbacksMap.get(fn) as Set<Callback>;
         if (!(Object.is(data, glueState))) {
@@ -171,7 +134,6 @@ function glue(...args: any[]) {
           cbs?.forEach((callback) => {
             if (callback !== mutedCallback) {
               if (callbackToModelsMap.has(callback)) {
-                if (isInvalidCallback(callback)) return;
                 if (isOnUpdateListenTypeCallback(callback)) {
                   onUpdateListenTypeCallback.push(callback);
                   return;
@@ -196,6 +158,7 @@ function glue(...args: any[]) {
               }
             }
           });
+          updateOrigin?.onChange(data);
         }
         // 如果有值，则表示上面已经处理过了，直接执行就好
         if (onUpdateListenTypeCallback.length) {
@@ -207,14 +170,16 @@ function glue(...args: any[]) {
           cbs?.forEach((callback) => {
             if (callback !== mutedCallback) {
               if (isOnUpdateListenTypeCallback(callback)) {
-                if (isInvalidCallback(callback)) return;
                 callback(glueState);
               }
             }
           })
         }
+        updateOrigin?.onUpdate(glueState);
       } finally {
         runtimeVar.runtimeRacePromiseContext = outerRacePromiseContext;
+        // 更新的是其他 model 时需要恢复，后面还要用来更新自己的 model
+        runtimeVar.runtimeUpdateOrigin = updateOrigin ? null : outerUpdateOrigin;
       }
     } else if (!(Object.is(data, glueState))) {
         glueState = data;
@@ -429,7 +394,6 @@ function glue(...args: any[]) {
     let tmp: RacePromise = Promise.resolve(realValue);
 
     if (!modelToRacePromisesMap.has(fn)) {
-      // 需要在 fn 被解绑监听时删除掉，所有绑定都没有了才删
       modelToRacePromisesMap.set(fn, new Set());
     }
     // 这是收集：以当前 model 作为起点的、自当前 model 变更而起的在回调（onChange/onUpdate）里面引发的其他 model.race 的竞态 promise，只收集回调里面引发的竞态 promise
@@ -477,7 +441,11 @@ function glue(...args: any[]) {
       if (typeof runtimeVar.runtimeBeginOriginId === 'number') {
         tmp.originId = runtimeVar.runtimeBeginOriginId;
       }
-      runtimeVar.runtimeRacePromisesCollectedSet?.add(tmp);
+      const collectedSet = runtimeVar.runtimeRacePromisesCollectedSet;
+      if (collectedSet) {
+        collectedSet.add(tmp);
+        racePromiseToSetMap.set(tmp, collectedSet);
+      }
     }
     runtimeVar.runtimeBeginOriginId = null;
     rq.push(realValueIsAsync ? tmp : realValue, runtimeVar.runtimePromiseDeprecatedFlag);

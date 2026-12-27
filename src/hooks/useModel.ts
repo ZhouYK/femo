@@ -1,11 +1,11 @@
 import {useCallback, useRef, useState} from 'react';
-import { FemoModel, RacePromise, Service, ServiceOptions, ServiceStatus, UnsubCallback } from '../../index';
+import { FemoModel, Service, ServiceOptions, ServiceStatus, UnsubCallback } from '../../index';
 import glue from '../core/glue';
 import runtimeVar from '../core/runtimeVar';
 import subscribe from '../core/subscribe';
-import { modelToRacePromisesMap } from '../core/unsubscribe';
 import { isModel } from '../tools';
 import useCloneModel from './internalHooks/useCloneModel';
+import useCommitEffect from './internalHooks/useCommitEffect';
 import useReattach from './internalHooks/useReattach';
 import useService from './internalHooks/useService';
 import {defaultServiceOptions} from '../core/constants';
@@ -60,15 +60,16 @@ const useModel = <S = any, D = any>(initState: FemoModel<S> | S | (() => S), ser
     updateState({});
   }, []);
 
-  const modelRef = useRef<typeof model>();
-  const offChangeRef = useRef<UnsubCallback>();
-  const offUpdateRef = useRef<UnsubCallback>();
+  // 当前渲染使用的 model
+  const modelRef = useRef(model);
+  modelRef.current = model;
+  // 已经订阅的 model
+  const boundModelRef = useRef<typeof model>();
   const unsubRef = useRef<UnsubCallback>();
-  const callbackIdsRef = useRef<number[]>([]);
 
   const detachedRef = useRef(false);
-  // cleanup 时的数据，用于 effect 重新执行时恢复
-  const detachedDataRef = useRef<{ model: FemoModel<S>; state: S; racePromises?: Set<RacePromise>; promises: RacePromise[]; }>();
+  // cleanup 时的数据，用于 effect 重新执行时判断是否有变更
+  const detachedDataRef = useRef<{ model: FemoModel<S>; state: S; }>();
 
   const sta = model();
   const cachedOnChangeState = useRef(sta);
@@ -90,74 +91,61 @@ const useModel = <S = any, D = any>(initState: FemoModel<S> | S | (() => S), ser
     }
   }, []);
 
-  const modelBind = () => {
-    offChangeRef.current?.();
-    offUpdateRef.current?.();
-    unsubRef.current?.();
-    // 每次解绑，都清空
-    callbackIdsRef.current.splice(0);
-    // 只针对 useModel 的 onChange 和 onUpdate
-    runtimeVar.runtimeBindType = 1;
-    offChangeRef.current = model.onChange(onChangeCallback);
-    offUpdateRef.current = model.onUpdate(onUpdateCallback);
-    // 每次绑定，都填满
-    callbackIdsRef.current.push(offChangeRef.current?.__id as number, offUpdateRef.current?.__id as number);
-    runtimeVar.runtimeBindType = 0;
-    // subscribe 不包含进来
-    unsubRef.current = subscribe([model], subscribeCallback, false, true);
-  }
-  // model 引用变了，先解绑，再绑定
-  // 需要在 useService 和 useCloneModel 之前用，因为可能会设置 model 的值
-  if (!Object.is(modelRef.current, model)) {
-    modelRef.current = model;
-    // cleanup 之后不新增订阅，等 effect 重新执行时再绑定
-    if (!detachedRef.current) {
-      modelBind();
-    }
-  }
-
-
   const [clonedModel, status] = useCloneModel(model, subscribeCallback, finalOptions);
 
+  // 组件隐藏、卸载，或者已经换了 model，则不再执行回调
+  const isActive = () => !detachedRef.current && Object.is(modelRef.current, model);
   runtimeVar.runtimeUpdateOrigin = {
-    updateType: 1,
-    // 这里需要传引用：异步更新完成前可能重新绑定过，要用最新的 id 才能匹配到回调
-    callbackIds: callbackIdsRef.current,
+    model,
+    onChange: (state: S) => {
+      if (isActive()) onChangeCallback(state);
+    },
+    onUpdate: (state: S) => {
+      if (isActive()) onUpdateCallback(state);
+    },
   };
   runtimeVar.runtimeUpdateOriginId = idState.id;
-  const [localService] = useService(model, clonedModel, service, deps, finalOptions);
-  runtimeVar.runtimeUpdateOrigin = null;
-  runtimeVar.runtimeUpdateOriginId = null;
+  let localService: ServiceStatus<S, D>['service'];
+  try {
+    [localService] = useService(model, clonedModel, service, deps, finalOptions);
+  } finally {
+    // service 可能会抛错，Suspense 也会抛出 promise
+    runtimeVar.runtimeUpdateOrigin = null;
+    runtimeVar.runtimeUpdateOriginId = null;
+  }
 
-  // 放在 useCloneModel 之后，这样能看到它恢复时对 model 的更新
-  useReattach(detachedRef, () => {
-    const racePromises = modelToRacePromisesMap.get(model);
-    detachedDataRef.current = {
-      model,
-      state: model(),
-      racePromises,
-      promises: Array.from(racePromises ?? []),
-    };
+  const renderedState = model();
+
+  const bind = () => {
     unsubRef.current?.();
-    offChangeRef.current?.();
-    offUpdateRef.current?.();
+    boundModelRef.current = model;
+    unsubRef.current = subscribe([model], subscribeCallback, false, true);
+  };
+
+  // 放在 useCloneModel 之后，这样能看到它对 model 的更新
+  useReattach(detachedRef, () => {
+    detachedDataRef.current = { model, state: model() };
+    unsubRef.current?.();
+    boundModelRef.current = undefined;
   }, () => {
-    const { model: detachedModel, state, racePromises, promises } = detachedDataRef.current as NonNullable<typeof detachedDataRef.current>;
+    const { model: detachedModel, state } = detachedDataRef.current as NonNullable<typeof detachedDataRef.current>;
     detachedDataRef.current = undefined;
-    modelBind();
-    // 最后一个订阅解除时，会清空 model 收集的 race promise。这里需要恢复，否则后面的更新无法取消它们
-    if (racePromises && Object.is(detachedModel, model)) {
-      if (!modelToRacePromisesMap.has(model)) {
-        modelToRacePromisesMap.set(model, racePromises);
-      }
-      const current = modelToRacePromisesMap.get(model);
-      promises.forEach((p) => current?.add(p));
-    }
+    bind();
     // 补上解除订阅期间的变更
     if (!Object.is(detachedModel, model) || !Object.is(model(), state)) {
       updateState({});
     }
   });
+
+  // 首次挂载，或者 model 引用变了
+  useCommitEffect(() => {
+    if (detachedRef.current || Object.is(boundModelRef.current, model)) return;
+    bind();
+    // 补上渲染之后、订阅之前的变更
+    if (!Object.is(model(), renderedState)) {
+      updateState({});
+    }
+  }, [model]);
 
   return [model(), clonedModel, {
     ...status,

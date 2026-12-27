@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { glue, useDerivedState, useDerivedStateWithModel, useModel } from '../../src';
 import { modelToCallbacksMap } from '../../src/core/unsubscribe';
-import { act, render, testKnownIssue } from '../utils/react';
+import { act, render } from '../utils/react';
 
 const { StrictMode, Suspense } = React;
 const Activity = (React as any).Activity as React.FC<{ mode: 'visible' | 'hidden' }> | undefined;
@@ -105,7 +105,7 @@ describe('StrictMode', () => {
 });
 
 describe('discarded render', () => {
-  testKnownIssue({ when: true, issue: 'femo#75', expected: false, received: true }, 'no subscription left after suspense', async () => {
+  test('no subscription left after suspense', async () => {
     const model = glue(0);
     const App = () => <>{useModel(model, () => later(1, 5), [], { suspense: { key: 'compat' } })[0]}</>;
     const { container, unmount } = render(<Suspense fallback="loading"><App /></Suspense>);

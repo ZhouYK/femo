@@ -27,7 +27,7 @@ describe('StrictMode', () => {
   test('onChange and onUpdate are called once after the first request', async () => {
     const onChange = jest.fn();
     const onUpdate = jest.fn();
-    // 使用外部的 model：17/18 的 StrictMode 会渲染两次，组件内部的 model 在被丢弃的渲染里也会触发回调（femo#75）
+    // 使用外部的 model：17/18 的 StrictMode 会渲染两次，组件内部的 model 在被丢弃的渲染里也会触发回调
     const model = glue(0);
     const App = () => <>{useModel(model, () => later(1), [], { onChange, onUpdate })[0]}</>;
     const { container } = render(<StrictMode><App /></StrictMode>);
