@@ -1,40 +1,27 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { defaultReducer } from '../../core/glue';
 import runtimeVar from '../../core/runtimeVar';
-import subscribe from '../../core/subscribe';
+import subscribe, { callbackCount, withOrder } from '../../core/subscribe';
 import { Callback, FemoModel } from '../../../index';
-import { getModelVersion, isArray, isModel } from '../../tools';
+import {isArray, isModel} from '../../tools';
 import useCommitEffect from '../internalHooks/useCommitEffect';
-import useReattach from '../internalHooks/useReattach';
-
-interface Snapshot<T = any> {
-  state: T;
-  version: number;
-}
-
-const takeSnapshot = <T, >(model: FemoModel<T>): Snapshot<T> => ({ state: model(), version: getModelVersion(model) });
+import useReattach, { useDetachedRef, useReclaim } from '../internalHooks/useReattach';
 
 const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (state: S) => S, deps: any[], callWhenInitial = true, keepSilent = false): [S] => {
   const modelRef = useRef<FemoModel<S>>();
-  // 已经订阅的 model 和依赖
-  const boundModelRef = useRef<FemoModel<S>>();
-  const boundDepsRef = useRef<any[]>();
 
   const noticeChangeRef = useRef<S>(model());
 
   const unsubCallbackRef = useRef<() => void>();
-  const detachedRef = useRef(false);
-  // 最近一次计算时（或者 cleanup 时）的 model 和依赖，用于订阅时判断期间是否有变更
-  const seenModelRef = useRef<Snapshot<S>>();
-  const seenDepsRef = useRef(new Map<FemoModel<any>, Snapshot>());
-  // 订阅 model 的回调，自己更新 model 时不需要执行
-  const boundCallbackRef = useRef<Callback>();
+  const detachedRef = useDetachedRef();
+  // cleanup 时（或者之后最近一次计算时）model 和依赖的值，用于 effect 重新执行时判断是否有变更
+  const detachedDataRef = useRef<{ state: S; depStates: Map<FemoModel<any>, any>; }>();
 
   const keepSilentRef = useRef(keepSilent);
   keepSilentRef.current = keepSilent;
 
   const [, refresh] = useState({});
-  const updateFromModel = useCallback((s: S) => {
+  const subscribeCallback = useCallback<Callback>((s) => {
     noticeChangeRef.current = s;
 
     // 与其他带有 model 监听的 hook 搭配使用时，那么自身则不刷新
@@ -44,12 +31,39 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     refresh({});
   }, []);
 
-  if (modelRef.current !== model) {
-    modelRef.current = model;
-    seenModelRef.current = takeSnapshot(model);
-  }
+  const [map] = useState(() => new Map<FemoModel<any>, () => void>());
+  // 当前渲染使用的依赖
+  const depsRef = useRef(deps);
+  const orderRef = useRef(0);
+  // 恢复订阅时依赖有变更，在下次渲染时计算。渲染是父组件先执行，能读到父组件最新的数据
+  const staleRef = useRef(false);
 
-  const updateState = useCallback((s: S) => {
+  const getDepStates = (ds: any[]) => {
+    const models: FemoModel<any>[] = isArray(ds) ? ds.filter((d) => isModel(d)) : [];
+    return new Map(models.map((d) => [d, d()]));
+  };
+
+  const detach = () => {
+    detachedDataRef.current = {
+      state: (modelRef.current as FemoModel<S>)(),
+      depStates: getDepStates(depsRef.current),
+    };
+    unsubCallbackRef.current?.();
+    map.forEach((unsub) => unsub());
+    map.clear();
+  };
+  useReclaim(detachedRef, detach);
+
+  // 如果需要监听 model 变化
+  // cleanup 之后不新增订阅，等 effect 重新执行时再绑定
+  if (!detachedRef.current && modelRef.current !== model) {
+    unsubCallbackRef.current?.();
+    orderRef.current = callbackCount.num;
+    unsubCallbackRef.current = subscribe([model], subscribeCallback, false, true);
+  }
+  modelRef.current = model;
+
+  const updateState = useCallback((s: S, silent = true) => {
     runtimeVar.runtimeFromDerived = true;
     // 传入 defaultReducer，避免 s 是函数时被当作更新函数执行
     noticeChangeRef.current = modelRef.current?.preTreat(s, defaultReducer) as S;
@@ -58,34 +72,55 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
       modelRef.current?.silent(noticeChangeRef.current);
     }
     runtimeVar.runtimeFromDerived = false;
-  }, []);
-
-  const getDepModels = (ds: any[]): FemoModel<any>[] => (isArray(ds) ? Array.from(new Set(ds.filter((d) => isModel(d)))) : []);
-
-  const recordSeen = (ds: any[]) => {
-    seenModelRef.current = takeSnapshot(modelRef.current as FemoModel<S>);
-    seenDepsRef.current = new Map(getDepModels(ds).map((d) => [d, takeSnapshot(d)]));
-  };
-
-  const callWhenChange = (ds: any[], silent = true) => {
-    updateState(callback((modelRef.current as FemoModel<S>)()));
-    recordSeen(ds);
     // silent 是控制 deps 中 model 的变更刷新的
     // 只有 deps 中的 model 才会是 false，这时允许刷新组件
     // 需要放在最后：React 17 可能会在这里同步渲染，要先写入最新的值
     if (!silent) {
       refresh({});
     }
+  }, []);
+
+  const callWhenChange = (silent = true, ds = cachedDeps.current) => {
+    updateState(callback((modelRef.current as FemoModel<S>)()), silent);
+    // cleanup 之后的渲染也可能触发计算，需要更新记录的值，避免 effect 重新执行时重复计算
+    if (detachedRef.current) {
+      detachedDataRef.current = {
+        state: (modelRef.current as FemoModel<S>)(),
+        depStates: getDepStates(ds),
+      };
+    }
   };
+
+  const analyzeDeps = (ds: any[]) => {
+    if (!isArray(ds) || detachedRef.current) return;
+    for (let i = 0; i < ds.length; i += 1) {
+      const d = ds[i];
+      if (isModel(d)) {
+        if (map.has(d)) {
+          // 解绑
+          map.get(d)?.();
+        }
+        // 绑定
+        map.set(d, (d as FemoModel<any>).onChange(() => {
+          if (depsRef.current.indexOf(d) === -1) {
+            // 已经更换了依赖，但是还没有提交。重新渲染时会用当前的依赖计算
+            refresh({});
+            return;
+          }
+          callWhenChange(false);
+        }))
+      }
+    }
+  };
+
 
   const [cachedDeps] = useState<{
     current: any[],
   }>(() => {
     if (callWhenInitial) {
-      callWhenChange(deps);
-    } else {
-      recordSeen(deps);
+      callWhenChange(true, deps);
     }
+    analyzeDeps(deps);
     return {
       current: deps,
     };
@@ -93,79 +128,56 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
 
   if (deps.length !== cachedDeps.current.length) {
     cachedDeps.current = deps;
-    callWhenChange(deps);
+    depsRef.current = deps;
+    staleRef.current = false;
+    callWhenChange();
+    analyzeDeps(deps);
   } else {
     for (let i = 0; i < deps.length; i += 1) {
       if (!Object.is(deps[i], cachedDeps.current[i])) {
         cachedDeps.current = deps;
-        callWhenChange(deps);
+        depsRef.current = deps;
+        staleRef.current = false;
+        callWhenChange();
+        analyzeDeps(deps);
         break;
       }
     }
   }
 
-  const [depUnsubs] = useState<(() => void)[]>(() => []);
-  const unbindDeps = () => {
-    depUnsubs.splice(0).forEach((unsub) => unsub());
-  };
+  if (staleRef.current) {
+    staleRef.current = false;
+    callWhenChange();
+  }
 
-  const bind = (isChanged: (m: FemoModel<any>, seen: Snapshot) => boolean) => {
+  // 解除不再使用的依赖
+  useCommitEffect(() => {
+    map.forEach((unsub, d) => {
+      if (depsRef.current.indexOf(d) !== -1) return;
+      unsub();
+      map.delete(d);
+    });
+  }, [cachedDeps.current]);
+
+  // 需要放在下面更新 model 的 effect 之前，先补上期间的变更，避免用旧的值覆盖 model
+  useReattach(detachedRef, detach, () => {
+    const { state, depStates } = detachedDataRef.current as NonNullable<typeof detachedDataRef.current>;
+    detachedDataRef.current = undefined;
     const currentModel = modelRef.current as FemoModel<S>;
-    const currentDeps = cachedDeps.current;
-    const seenModel = seenModelRef.current as Snapshot<S>;
-    const seenDeps = seenDepsRef.current;
-    const modelChanged = boundModelRef.current !== currentModel;
-    const depsChanged = boundDepsRef.current !== currentDeps;
+    withOrder(orderRef.current, () => {
+      unsubCallbackRef.current = subscribe([currentModel], subscribeCallback, false, true);
+      analyzeDeps(cachedDeps.current);
+    });
 
-    if (modelChanged) {
-      unsubCallbackRef.current?.();
-      boundCallbackRef.current = (s: S) => {
-        // 已经更换了 model，只是还没有重新订阅。不能再使用旧的 model 的数据，否则会更新到新的 model 中
-        if (modelRef.current !== currentModel) return;
-        updateFromModel(s);
-      };
-      unsubCallbackRef.current = subscribe([currentModel], boundCallbackRef.current, false, true);
-      boundModelRef.current = currentModel;
-    }
-    if (depsChanged) {
-      unbindDeps();
-      getDepModels(currentDeps).forEach((d) => {
-        depUnsubs.push(d.onChange(() => {
-          if (cachedDeps.current !== currentDeps) {
-            // 已经更换了依赖，只是还没有重新订阅。如果更换依赖的渲染还没有提交，重新渲染时会用当前的依赖计算
-            refresh({});
-            return;
-          }
-          callWhenChange(currentDeps, false);
-        }));
-      });
-      boundDepsRef.current = currentDeps;
-    }
-
-    // 补上订阅之前的变更
-    if (modelChanged && isChanged(currentModel, seenModel)) {
-      updateFromModel(currentModel());
+    const s = currentModel();
+    if (!Object.is(s, state)) {
+      subscribeCallback(s);
     }
     // 依赖在期间有变更，则重新计算
-    if (depsChanged && Array.from(seenDeps).some(([d, seen]) => isChanged(d, seen))) {
-      callWhenChange(currentDeps, false);
+    if (Array.from(map.keys()).some((d) => !Object.is(d(), depStates.get(d)))) {
+      staleRef.current = true;
+      refresh({});
     }
-  };
-
-  useReattach(detachedRef, () => {
-    recordSeen(cachedDeps.current);
-    unsubCallbackRef.current?.();
-    unbindDeps();
-    boundModelRef.current = undefined;
-    boundDepsRef.current = undefined;
-  }, () => {
-    // cleanup 期间，依赖也可能被其他 hook 用 silent 更新，所以比较值
-    bind((m, seen) => !Object.is(m(), seen.state));
-  });
-
-  // 需要在下面更新 model 的 effect 之前执行，先补上期间的变更，避免用旧的值覆盖 model
-  useCommitEffect(() => {
-    if (!detachedRef.current) bind((m, seen) => getModelVersion(m) !== seen.version);
   });
 
   // 通知其他监听了 model 的地方
@@ -177,14 +189,14 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     // 2. 依赖里面有 dep model，依赖的 dep model 变更
     // 3. model 在其他地方被改变
     // 其中 1、2 这两种情况都会将最新的值赋值给 noticeChangeRef.current，而没有去更新 modelRef.current，因此需要手动调用一次 modelRef.current 去更新
-    // 情况 3 是，其他地方更新了 modelRef.current 的值，通知到了这里。在 updateFromModel 中去更新了 noticeChangeRef.current，组件刷新。
+    // 情况 3 是，其他地方更新了 modelRef.current 的值，通知到了这里。在 subscribeCallback 中去更新了 noticeChangeRef.current，组件刷新。
     // 此时 modelRef.current 内部的 state 和 noticeChangeRef.current 应该是一样的，不会引起 onChange
     runtimeVar.runtimeFromDerived = true;
-    (modelRef.current as FemoModel<S>).race(noticeChangeRef.current, defaultReducer, boundCallbackRef.current as Callback);
+    (modelRef.current as FemoModel<S>).race(noticeChangeRef.current, defaultReducer, subscribeCallback);
     runtimeVar.runtimeFromDerived = false;
   }, [noticeChangeRef.current]);
 
-  return [keepSilentRef.current ? model() : noticeChangeRef.current]
+  return [keepSilentRef.current ? modelRef.current() : noticeChangeRef.current]
 }
 
 export default useDerivedStateWithModel;

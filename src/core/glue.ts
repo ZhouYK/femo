@@ -1,10 +1,9 @@
-import { Callback, FemoModel, HandleFunc, RacePromise } from '../../index';
+import { BindType, Callback, FemoModel, HandleFunc, RacePromise } from '../../index';
 import { composeReducer, isArray, isAsync, isDevelopment, isTagged, mergeCurToPre, tagPromise } from '../tools';
 import {
   defaultGlueConfig, GlueConflictPolicy,
   gluerUniqueFlagKey,
   gluerUniqueFlagValue,
-  modelVersionKey,
   promiseDeprecated,
   underModelCallbackContext,
 } from './constants';
@@ -64,13 +63,23 @@ const isUnderModelCallbackContext = () => {
   return runtimeVar.runtimeRacePromiseContext === underModelCallbackContext;
 };
 
-const isOnUpdateListenTypeCallback = (callback: Callback) => {
-  return callback.__listen_type === 1;
+//
+// const isUpdateFromUseModel = (updateType: number | undefined) => {
+//   // 1 就代表更新来自 useModel
+//   // 其他来自 model
+//   return updateType === 1;
+// }
+//
+// const isBoundByModel = (bindType: BindType | undefined) => {
+//   return bindType === 0;
+// };
+
+const isBoundByUseModel = (bindType: BindType | undefined) => {
+  return bindType === 1;
 }
 
-// useModel 可能传入 clonedModel，它的原型是原始的 model
-const isSameModel = (model: FemoModel<any>, originModel: FemoModel<any>) => {
-  return model === originModel || Object.prototype.isPrototypeOf.call(originModel, model);
+const isOnUpdateListenTypeCallback = (callback: Callback) => {
+  return callback.__listen_type === 1;
 }
 
 interface Reducer {
@@ -127,20 +136,45 @@ function glue(...args: any[]) {
       const outerRacePromiseContext = runtimeVar.runtimeRacePromiseContext;
       runtimeVar.runtimeRacePromiseContext = underModelCallbackContext;
       const outerUpdateOrigin = runtimeVar.runtimeUpdateOrigin;
-      // useModel 的回调只响应自己的 model。service 中也可能更新其他 model，这时不能执行
-      const updateOrigin = outerUpdateOrigin && isSameModel(outerUpdateOrigin.model, fn) ? outerUpdateOrigin : null;
-      // 回调里嵌套的更新不是由 service 直接引起的，不再传递
-      runtimeVar.runtimeUpdateOrigin = null;
+      // 更新的是不是 useModel 自己的 model。service 中也可能更新其他 model
+      let isOwn = true;
       // 回调可能抛错，放在 finally 里保证上下文一定会恢复
       try {
+        // 需要根据更新类型来判断，是否执行相应的 callback
+        let callbackIds: any;
+        let fallback: RuntimeUpdateOrigin['fallback'] | undefined;
+        if (runtimeVar.runtimeUpdateOrigin) {
+          callbackIds = runtimeVar.runtimeUpdateOrigin.callbackIds;
+          // useModel 可能传入 clonedModel，它的原型是原始的 model
+          const { model: originModel, fallback: f } = runtimeVar.runtimeUpdateOrigin;
+          isOwn = originModel === fn || Object.prototype.isPrototypeOf.call(fn, originModel);
+          if (isOwn && f.isActive()) fallback = f;
+          // 在当前 model 的回调里将 callbackIds 置为空数组。这样就能保证，只有第一层 model 才能拿得到 callbackIds
+          // 再往后的嵌套更新的 model 拿不到 callbackIds，因为这 callbackIds 本来就不是后面嵌套的 model 绑定的
+          // 后面嵌套的 model 如果走了 useModel 的更新，则能拿到自己的; 如果没有走，则 callbackIds 会一直为空
+          runtimeVar.runtimeUpdateOrigin = {
+            ...runtimeVar.runtimeUpdateOrigin,
+            fallback: { ...f, isActive: () => false },
+            callbackIds: [],
+          };
+        }
+
+        const isInvalidCallback = (caba: Callback) => {
+
+          const isBoundByUM = isBoundByUseModel(caba.__bind_type);
+          // 不管变更来自哪里，useModel 或者 model 本身，不是被 useModel 绑定的 callback 都会执行
+          // 那么不能执行的只看被 useModel 绑定的
+          return isBoundByUM && (!callbackIds?.length || callbackIds.indexOf(caba.__id as number) === -1);
+        }
+
         const onUpdateListenTypeCallback: Callback[] = [];
         const cbs = modelToCallbacksMap.get(fn) as Set<Callback>;
         if (!(Object.is(data, glueState))) {
           glueState = data;
-          fn[modelVersionKey] += 1;
           cbs?.forEach((callback) => {
             if (callback !== mutedCallback) {
               if (callbackToModelsMap.has(callback)) {
+                if (isInvalidCallback(callback)) return;
                 if (isOnUpdateListenTypeCallback(callback)) {
                   onUpdateListenTypeCallback.push(callback);
                   return;
@@ -165,7 +199,7 @@ function glue(...args: any[]) {
               }
             }
           });
-          updateOrigin?.onChange(data);
+          fallback?.onChange(data);
         }
         // 如果有值，则表示上面已经处理过了，直接执行就好
         if (onUpdateListenTypeCallback.length) {
@@ -177,16 +211,17 @@ function glue(...args: any[]) {
           cbs?.forEach((callback) => {
             if (callback !== mutedCallback) {
               if (isOnUpdateListenTypeCallback(callback)) {
+                if (isInvalidCallback(callback)) return;
                 callback(glueState);
               }
             }
           })
         }
-        updateOrigin?.onUpdate(glueState);
+        fallback?.onUpdate(glueState);
       } finally {
         runtimeVar.runtimeRacePromiseContext = outerRacePromiseContext;
-        // 更新的是其他 model 时需要恢复，后面还要用来更新自己的 model
-        runtimeVar.runtimeUpdateOrigin = updateOrigin ? null : outerUpdateOrigin;
+        // service 中更新了其他 model，后面还要用来更新自己的 model
+        if (!isOwn) runtimeVar.runtimeUpdateOrigin = outerUpdateOrigin;
       }
     } else if (!(Object.is(data, glueState))) {
         glueState = data;
@@ -466,13 +501,6 @@ function glue(...args: any[]) {
     [glueConfig] = as;
     return glueConfig;
   }
-
-  Object.defineProperty(fn, modelVersionKey, {
-    value: 0,
-    writable: true,
-    configurable: true,
-    enumerable: false,
-  });
 
   Object.defineProperty(fn, gluerUniqueFlagKey, {
     value: gluerUniqueFlagValue,

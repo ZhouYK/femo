@@ -8,6 +8,29 @@ export const callbackCount = {
   num: 0,
 };
 
+// 恢复订阅时使用原来的顺序：effect 是子组件先执行，直接订阅会让子组件先收到通知
+let restoringOrder: number | null = null;
+const orderMap = new WeakMap<Callback, number>();
+export const withOrder = (order: number, fn: () => void) => {
+  const outer = restoringOrder;
+  restoringOrder = order;
+  try {
+    fn();
+  } finally {
+    restoringOrder = outer;
+  }
+};
+
+const addCallback = (set: Set<Callback>, callback: Callback) => {
+  const order = orderMap.get(callback) as number;
+  const later = restoringOrder === null ? [] : Array.from(set).filter((c) => (orderMap.get(c) as number) > order);
+  set.add(callback);
+  later.forEach((c) => {
+    set.delete(c);
+    set.add(c);
+  });
+};
+
 /**
  *
  * @param deps 监听的model数组
@@ -52,6 +75,8 @@ const subscribe = (deps: FemoModel<any>[], cb: Callback, callWhenSub = true, noC
   if (setDeps) {
     callback.__id = callbackCount.num;
     callbackCount.num += 1;
+    orderMap.set(callback, restoringOrder ?? callback.__id);
+    callback.__bind_type = runtimeVar.runtimeBindType;
     callback.__listen_type = runtimeVar.runtimeListenType;
     // 依赖与函数的映射
     const l = copyDeps.length;
@@ -59,7 +84,7 @@ const subscribe = (deps: FemoModel<any>[], cb: Callback, callWhenSub = true, noC
       const dep = copyDeps[i];
       if (modelToCallbacksMap.has(dep)) {
         const set = modelToCallbacksMap.get(dep);
-        set?.add(callback);
+        if (set) addCallback(set, callback);
       } else {
         modelToCallbacksMap.set(dep, new Set([callback]))
       }

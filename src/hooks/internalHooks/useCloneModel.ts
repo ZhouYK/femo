@@ -15,9 +15,9 @@ import {
 import { ErrorFlag, isRaceError, } from '../../core/genRaceQueue';
 import { defaultReducer } from '../../core/glue';
 import runtimeVar from '../../core/runtimeVar';
+import { callbackCount, withOrder } from '../../core/subscribe';
 import { isAsync, isModel } from '../../tools';
-import useCommitEffect from './useCommitEffect';
-import useReattach from './useReattach';
+import useReattach, { useDetachedRef, useReclaim } from './useReattach';
 
 /**
  * 需要区分promise竞争是由谁引起的，由origin model还是cloned model
@@ -52,20 +52,13 @@ export const isDeprecatedBySelf = (err: any, p: RacePromise, flags: ErrorFlag[])
  */
 const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, options?: ServiceOptions<T>): [FemoModel<T>, Omit<ServiceStatus<T>, 'service'>] => {
   const { control } = options || {};
-  const detachedRef = useRef(false);
+  const detachedRef = useDetachedRef();
   // cleanup 之后产生的状态，等 effect 重新执行时再更新
   const pendingStatusRef = useRef<LoadingStatus | null>(null);
+  const controlRef = useRef(control);
+  controlRef.current = control;
   // cleanup 时 control 的值，用于判断之后是否有变更
   const controlStateWhenDetachRef = useRef<ServiceControl>();
-  // 当前渲染使用的 control
-  const controlRef = useRef(control);
-  // 最近一次同步过的 control 的值，用于订阅时判断之前是否有变更
-  const syncedControlStateRef = useRef<ServiceControl>();
-  if (controlRef.current !== control) {
-    controlRef.current = control;
-    // 更换 control 时不会同步它当前的值，只响应之后的变更
-    syncedControlStateRef.current = isModel(control) ? (control as FemoModel<ServiceControl>)() : undefined;
-  }
   const cacheControlRef = useRef<FemoModel<ServiceControl>>();
   const cacheControlOnChangeUnsub = useRef<() => void>();
   const cacheModelRef = useRef<FemoModel<T>>();
@@ -76,7 +69,6 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
     if (isModel(control)) {
       underControl.current = true;
       const r = (control as FemoModel<ServiceControl>)();
-      syncedControlStateRef.current = r;
       if (r.successful) {
         model.silent(r.data);
       }
@@ -93,7 +85,7 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
 
   // force：状态没有变化时也刷新组件
   const syncUpdateStatus = (s: LoadingStatus, force = false) => {
-    if (detachedRef.current) {
+    if (detachedRef.current === 'cleanup') {
       pendingStatusRef.current = s;
       return;
     }
@@ -112,8 +104,7 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
     });
   }
 
-  const syncFromControl = (state: ServiceControl, force = false) => {
-    syncedControlStateRef.current = state;
+  const syncFromControl = (state: ServiceControl) => {
     if (state.successful) {
       model.silent(state.data);
     }
@@ -121,18 +112,27 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
       loading: state.loading,
       successful: state.successful,
       error: state.error,
-    }, force);
-  };
-
-  const bindControl = () => {
-    cacheControlRef.current = control;
-    cacheControlOnChangeUnsub.current?.();
-    cacheControlOnChangeUnsub.current = (control as FemoModel<ServiceControl>).onChange((state) => {
-      // 已经更换了 control，只是还没有重新订阅
-      if (controlRef.current !== control) return;
-      syncFromControl(state);
     });
   };
+
+  const orderRef = useRef(0);
+  const detach = () => {
+    cacheControlOnChangeUnsub.current?.();
+    cacheControlOnChangeUnsub.current = undefined;
+    controlStateWhenDetachRef.current = cacheControlRef.current?.();
+  };
+  useReclaim(detachedRef, detach);
+
+  const bindControl = () => {
+    cacheControlRef.current = controlRef.current;
+    cacheControlOnChangeUnsub.current?.();
+    cacheControlOnChangeUnsub.current = (controlRef.current as FemoModel<ServiceControl>).onChange(syncFromControl);
+  };
+
+  if (!detachedRef.current && cacheControlRef.current !== control && isModel(control) && underControl.current) {
+    orderRef.current = callbackCount.num;
+    bindControl();
+  }
 
   const genClonedModel = () => {
 
@@ -240,35 +240,20 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
     cacheClonedModelRef.current = genClonedModel();
   }
 
-  useReattach(detachedRef, () => {
-    cacheControlOnChangeUnsub.current?.();
-    cacheControlOnChangeUnsub.current = undefined;
-    controlStateWhenDetachRef.current = cacheControlRef.current?.();
-  }, () => {
+  useReattach(detachedRef, detach, () => {
     const pendingStatus = pendingStatusRef.current;
     pendingStatusRef.current = null;
     if (pendingStatus) {
       syncUpdateStatus(pendingStatus);
     }
-    if (underControl.current && isModel(control)) {
-      bindControl();
-      const state = (control as FemoModel<ServiceControl>)();
+    if (underControl.current && isModel(controlRef.current)) {
+      withOrder(orderRef.current, bindControl);
+      const state = (controlRef.current as FemoModel<ServiceControl>)();
       if (!Object.is(state, controlStateWhenDetachRef.current)) {
         syncFromControl(state);
       }
     }
   });
-
-  // 首次挂载，或者 control 引用变了
-  useCommitEffect(() => {
-    if (detachedRef.current || !underControl.current || !isModel(control) || cacheControlRef.current === control) return;
-    bindControl();
-    // 补上订阅之前的变更。状态可能没有变化，但是数据变了，所以需要强制刷新
-    const state = (control as FemoModel<ServiceControl>)();
-    if (!Object.is(state, syncedControlStateRef.current)) {
-      syncFromControl(state, true);
-    }
-  }, [control]);
 
   return [cacheClonedModelRef.current, {
     ...status,

@@ -1,5 +1,5 @@
 import { HandleFunc } from '../index';
-import {promiseTouchedByModel, gluerUniqueFlagKey, gluerUniqueFlagValue, modelVersionKey} from './core/constants';
+import {promiseTouchedByModel, gluerUniqueFlagKey, gluerUniqueFlagValue} from './core/constants';
 import runtimeVar from './core/runtimeVar';
 
 export const getType = (arg: any) => Object.prototype.toString.call(arg);
@@ -29,9 +29,6 @@ export const isModel = (model: any) => {
   if (!model) return false;
   return model[gluerUniqueFlagKey] === gluerUniqueFlagValue;
 }
-
-// clonedModel 的原型是原始的 model，读取到的是同一个版本
-export const getModelVersion = (model: any): number => model[modelVersionKey];
 
 export const composeReducer = <S, D, >(...args: HandleFunc<S, D, any>[]) => {
   if (args.length === 0) {

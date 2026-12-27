@@ -1,12 +1,13 @@
 import * as React from 'react';
 import { FemoModel } from '../../index';
 import {
-  glue, useBatchDerivedModel, useDerivedModel, useDerivedState, useDerivedStateToModel, useDerivedStateWithModel, useModel,
+  glue, useBatchDerivedModel, useDerivedModel, useDerivedState, useDerivedStateToModel, useDerivedStateWithModel, useModel, useSubscribe,
 } from '../../src';
+import { reclaimConfig, uncommittedSet } from '../../src/core/reclaim';
 import { callbackToModelsMap } from '../../src/core/unsubscribe';
 import { act, reactMajor, render } from '../utils/react';
 
-const { Suspense } = React;
+const { StrictMode, Suspense } = React;
 const { startTransition } = React as any;
 const Activity = (React as any).Activity as React.FC<{ mode: 'visible' | 'hidden' }>;
 const describeConcurrent = reactMajor >= 18 ? describe : describe.skip;
@@ -53,8 +54,15 @@ const Slow = () => {
 };
 const slows = Array.from({ length: 20 }).map((_, i) => <Slow key={`${i + 1}`} />);
 
+// 等待没有提交的订阅被回收
+const RECLAIM_TIME = 30;
+const waitForReclaim = () => waitFor(() => uncommittedSet.size === 0);
+const originTimeout = reclaimConfig.timeout;
+beforeAll(() => { reclaimConfig.timeout = RECLAIM_TIME; });
+afterAll(() => { reclaimConfig.timeout = originTimeout; });
+
 describe('no subscription left when the render is discarded', () => {
-  test('render throws', () => {
+  test('render throws', async () => {
     const model = glue(0);
     const control = glue({ loading: true, successful: false, data: 0 });
     class Boundary extends React.Component<unknown, { failed: boolean }> {
@@ -71,6 +79,7 @@ describe('no subscription left when the render is discarded', () => {
     const App = () => {
       useModel(model, undefined, [], { control });
       useDerivedState(() => model(), [model]);
+      useSubscribe([model], () => undefined);
       throw new Error('render error');
     };
     const spy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -82,10 +91,28 @@ describe('no subscription left when the render is discarded', () => {
     window.removeEventListener('error', preventDefault);
     spy.mockRestore();
     expect(container.textContent).toBe('failed');
+    await waitForReclaim();
     expect(callbackToModelsMap.size).toBe(before);
   });
 
-  test('suspended by a promise which never settles', () => {
+  test('callback of useDerivedState throws', async () => {
+    const model = glue<any>(undefined);
+    const before = callbackToModelsMap.size;
+    const App = () => {
+      try {
+        return <>{useDerivedState(() => model().name, [model])[0]}</>;
+      } catch (e) {
+        return <>failed</>;
+      }
+    };
+    const { container, unmount } = render(<Suspense fallback=""><App /></Suspense>);
+    expect(container.textContent).toBe('failed');
+    unmount();
+    await waitForReclaim();
+    expect(callbackToModelsMap.size).toBe(before);
+  });
+
+  test('suspended by a promise which never settles', async () => {
     const before = callbackToModelsMap.size;
     const never = new Promise<number>(() => undefined);
     let update: (count: number) => void = () => undefined;
@@ -101,6 +128,7 @@ describe('no subscription left when the render is discarded', () => {
     }
     expect(container.textContent).toContain('loading');
     unmount();
+    await waitForReclaim();
     expect(callbackToModelsMap.size).toBe(before);
   });
 });
@@ -319,7 +347,8 @@ describeConcurrent('callbacks with suspense', () => {
   rerender(<App count={2} mode="hidden" />);
   await waitFor(() => calls.length === 2);
   expect(calls).toEqual([1, 2]);
-  // 还没有挂载，不应该有订阅
+  // 还没有提交，超时后订阅会被回收
+  await waitForReclaim();
   expect(callbackToModelsMap.size).toBe(before);
   rerender(<App count={2} mode="visible" />);
   await waitFor(() => container.textContent === '2/10');
@@ -471,5 +500,258 @@ describe('updates made by the component itself while rendering do not cause extr
       useDerivedStateToModel(1, model, (_source, _prevSource, s) => ({ ...s }));
       return state;
     })).toEqual(['1', 1]);
+  });
+});
+
+// 父组件需要先于子组件收到通知，否则子组件会使用过期的 props 或者数据
+describe('ancestors are notified before descendants', () => {
+  const list = [{ id: 1, name: 'a' }, { id: 2, name: 'b' }];
+
+  test('useModel: an item is removed', async () => {
+    const model = glue(list);
+    const Item = ({ id }: { id: number }) => <>{(useModel(model)[0].find((item) => item.id === id) as typeof list[0]).name}</>;
+    const App = () => <>{useModel(model)[0].map(({ id }) => <Item key={id} id={id} />)}</>;
+    const { container } = render(<App />);
+    // 不在 act 中更新：React 17 会在更新时同步渲染
+    model([list[0]]);
+    await waitFor(() => container.textContent === 'a');
+  });
+
+  test('useDerivedState: an item is removed', async () => {
+    const model = glue(list);
+    const Item = ({ id }: { id: number }) => (
+      <>{useDerivedState(() => model().find((item) => item.id === id)?.name ?? 'removed', [model, id])[0]}</>
+    );
+    const App = () => <>{useModel(model)[0].map(({ id }) => <Item key={id} id={id} />)}</>;
+    const { container } = render(<App />);
+    model([list[0]]);
+    await waitFor(() => container.textContent === 'a');
+  });
+
+  const setupNested = () => {
+    const model = glue(1);
+    const Child = ({ derived }: { derived: FemoModel<number> }) => <>{useDerivedState(() => model() + derived(), [model, derived])[0]}</>;
+    const Parent = () => {
+      const [state, derived] = useDerivedState(() => model() * 10, [model]);
+      return <>{state}/<Child derived={derived} /></>;
+    };
+    return { model, Parent };
+  };
+
+  test('nested derived states', async () => {
+    const { model, Parent } = setupNested();
+    const { container } = render(<Parent />);
+    expect(container.textContent).toBe('10/11');
+    model(2);
+    await waitFor(() => container.textContent === '20/22');
+  });
+
+  test('nested derived states: updated before mounted', () => {
+    const { model, Parent } = setupNested();
+    const Trigger = () => {
+      React.useLayoutEffect(() => { model(2); }, []);
+      return null;
+    };
+    const { container } = render(<><Trigger /><Parent /></>);
+    expect(container.textContent).toBe('20/22');
+  });
+
+  (Activity ? test : test.skip)('nested derived states: subscriptions are restored', async () => {
+    const { model, Parent } = setupNested();
+    const App = ({ mode }: { mode: 'visible' | 'hidden' }) => <Activity mode={mode}><Parent /></Activity>;
+    const { container, rerender } = render(<App mode="hidden" />);
+    await waitFor(() => uncommittedSet.size > 0);
+    await waitForReclaim();
+    model(2);
+    rerender(<App mode="visible" />);
+    await waitFor(() => container.textContent === '20/22');
+    model(3);
+    await waitFor(() => container.textContent === '30/33');
+    rerender(<App mode="hidden" />);
+    await wait(10);
+    model(4);
+    rerender(<App mode="visible" />);
+    await waitFor(() => container.textContent === '40/44');
+    model(5);
+    await waitFor(() => container.textContent === '50/55');
+  });
+});
+
+test('control still works after being removed from options', () => {
+  const control = glue({ loading: true, successful: false, data: '' });
+  const App = ({ removed }: { removed: boolean }) => {
+    const [state, , { loading }] = useModel('init', undefined, [], removed ? {} : { control });
+    return <>{`${state}:${loading}`}</>;
+  };
+  const { container, rerender } = render(<App removed={false} />);
+  rerender(<App removed />);
+  act(() => { control({ loading: false, successful: true, data: 'data' }); });
+  expect(container.textContent).toBe('data:false');
+});
+
+describe('updates before mounted are handled in order', () => {
+  const Trigger = ({ update }: { update: () => void }) => {
+    React.useLayoutEffect(update, []);
+    return null;
+  };
+
+  test('the model is updated after its dependency', async () => {
+    const dep = glue(1);
+    const model = glue(0);
+    const App = () => <>{useDerivedStateWithModel(model, () => dep() * 10, [dep])[0]}</>;
+    const { container } = render(<><Trigger update={() => { dep(2); model(999); }} /><App /></>);
+    await wait(10);
+    expect(container.textContent).toBe('999');
+    expect(model()).toBe(999);
+  });
+
+  test('every update of the dependency is calculated', async () => {
+    const dep = glue(0);
+    const App = () => <>{useDerivedState(0, (s: number) => s + dep(), [dep])[0]}</>;
+    const { container } = render(<><Trigger update={() => { dep(1); dep(2); }} /><App /></>);
+    await wait(10);
+    expect(container.textContent).toBe('3');
+  });
+
+  test('the dependency is updated by a later sync service', async () => {
+    const model = glue(0);
+    const commits: string[] = [];
+    const App = ({ count }: { count: number }) => {
+      const [derived] = useDerivedState(() => model() * 10, [model, count]);
+      const [state] = useModel(model, () => count, [count]);
+      React.useLayoutEffect(() => { commits.push(`${derived}/${state}`); });
+      return null;
+    };
+    const { rerender } = render(<App count={1} />);
+    await wait(10);
+    rerender(<App count={2} />);
+    await wait(10);
+    expect(commits).toEqual(['10/1', '20/2']);
+  });
+});
+
+(Activity ? test : test.skip)('hidden before new dependencies are committed', async () => {
+  const a = glue(1);
+  const b = glue(10);
+  const { block, release, Blocker } = genBlocker();
+  let update: (state: { switched: boolean; mode: 'visible' | 'hidden' }) => void = () => undefined;
+  const Child = ({ dep }: { dep: FemoModel<number> }) => <>{useDerivedState(() => dep() * 10, [dep])[0]}</>;
+  const App = () => {
+    const [{ switched, mode }, updateState] = React.useState<{ switched: boolean; mode: 'visible' | 'hidden' }>({ switched: false, mode: 'visible' });
+    update = updateState;
+    return (
+      <>
+        <Activity mode={mode}><Child dep={switched ? b : a} /></Activity>
+        <Suspense fallback="">{switched ? <Blocker /> : null}</Suspense>
+      </>
+    );
+  };
+  const { container } = render(<App />);
+  block();
+  startTransition(() => update({ switched: true, mode: 'visible' }));
+  await wait(20);
+  b(20);
+  act(() => update({ switched: true, mode: 'hidden' }));
+  await wait(20);
+  release();
+  act(() => update({ switched: true, mode: 'visible' }));
+  await waitFor(() => container.textContent === '200');
+});
+
+describe('reclaimed before committed', () => {
+  test('callbacks of a request which is slower than the timeout', async () => {
+    const before = callbackToModelsMap.size;
+    const calls: any[] = [];
+    const model = glue(0);
+    const Child = () => <>{useModel(model, () => later(7, RECLAIM_TIME * 4), [], {
+      suspense: { key: 'slow' },
+      onChange: (...args) => { calls.push(['change', ...args]); },
+      onUpdate: (...args) => { calls.push(['update', ...args]); },
+    })[0]}</>;
+    const { container, unmount } = render(<Suspense fallback="loading"><Child /></Suspense>);
+    await waitForReclaim();
+    expect(callbackToModelsMap.size).toBe(before);
+    expect(calls).toEqual([]);
+    await waitFor(() => container.textContent === '7');
+    expect(calls).toEqual([['change', 7, 0], ['update', 7, 0]]);
+    act(() => { model(8); });
+    expect(container.textContent).toBe('8');
+    unmount();
+    await waitForReclaim();
+    expect(callbackToModelsMap.size).toBe(before);
+  });
+
+  test('rendering takes longer than the timeout', async () => {
+    const model = glue(1);
+    const App = () => {
+      const [state] = useModel(model);
+      const [derived] = useDerivedState(() => model() * 10, [model]);
+      const end = performance.now() + RECLAIM_TIME * 2;
+      while (performance.now() < end);
+      return <>{`${state}/${derived}`}</>;
+    };
+    const { container } = render(<App />);
+    model(2);
+    await waitFor(() => container.textContent === '2/20');
+  });
+
+  (Activity ? test : test.skip)('useSubscribe is restored with the latest value', async () => {
+    const model = glue(0);
+    const messages: number[] = [];
+    const Child = () => {
+      useSubscribe([model], (s) => { messages.push(s); }, false);
+      return null;
+    };
+    const App = ({ mode }: { mode: 'visible' | 'hidden' }) => <Activity mode={mode}><Child /></Activity>;
+    const { rerender, unmount } = render(<App mode="hidden" />);
+    await waitFor(() => uncommittedSet.size > 0);
+    model(1);
+    expect(messages).toEqual([1]);
+    await waitForReclaim();
+    model(2);
+    model(3);
+    rerender(<App mode="visible" />);
+    await waitFor(() => messages.length === 2);
+    model(4);
+    expect(messages).toEqual([1, 3, 4]);
+    unmount();
+    model(5);
+    expect(messages).toEqual([1, 3, 4]);
+  });
+});
+
+test('continuous updates in StrictMode', () => {
+  const model = glue(0);
+  const messages: number[] = [];
+  const App = () => {
+    const [state] = useModel(model);
+    const [derived] = useDerivedState(() => model() * 10, [model]);
+    useSubscribe([model], (s) => { messages.push(s); }, false);
+    return <>{`${state}/${derived}`}</>;
+  };
+  const { container } = render(<StrictMode><App /></StrictMode>);
+  messages.splice(0);
+  [1, 2, 3].forEach((value) => {
+    act(() => { model(value); });
+    expect(container.textContent).toBe(`${value}/${value * 10}`);
+  });
+  expect(Array.from(new Set(messages))).toEqual([1, 2, 3]);
+});
+
+// 单独渲染 useModel，不会被其他 hook 的刷新掩盖
+test('continuous updates of useModel after subscriptions are restored', async () => {
+  const model = glue(0);
+  const Child = () => <>{useModel(model)[0]}</>;
+  const Wrapper: any = Activity || React.Fragment;
+  const getProps = (mode: 'visible' | 'hidden') => (Activity ? { mode } : {});
+  const app = <StrictMode><Child /></StrictMode>;
+  const { container, rerender } = render(<Wrapper {...getProps('visible')}>{app}</Wrapper>);
+  rerender(<Wrapper {...getProps('hidden')}>{app}</Wrapper>);
+  await wait(10);
+  rerender(<Wrapper {...getProps('visible')}>{app}</Wrapper>);
+  await wait(10);
+  [1, 2, 3].forEach((value) => {
+    act(() => { model(value); });
+    expect(container.textContent).toBe(`${value}`);
   });
 });
