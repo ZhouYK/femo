@@ -149,6 +149,21 @@ describe('StrictMode', () => {
     expect(container.textContent).toBe('false:failed');
   });
 
+  test('request started and failed while hidden', async () => {
+    let request: () => void = () => undefined;
+    const { container, show } = await setup(() => {
+      const [, model, { loading, error }] = useModel('init');
+      request = () => { model.race(Promise.reject(new Error('failed'))).catch(() => undefined); };
+      return <>{`${loading}:${error?.message}`}</>;
+    });
+    await show(false);
+    request();
+    // 等请求失败后再显示
+    await later(undefined, 20);
+    await show(true);
+    expect(container.textContent).toBe('false:failed');
+  });
+
   test('useLocalService finished while hidden', async () => {
     let run: () => any = () => undefined;
     const App = () => {
@@ -189,6 +204,47 @@ describe('StrictMode', () => {
     expect(container.textContent).toBe('20');
     act(() => { dep(3); });
     expect(container.textContent).toBe('30');
+  });
+
+  test.each([
+    ['useDerivedState', (dep: FemoModel<number>) => useDerivedState(0, (s: number) => s + dep(), [dep])[0]],
+    ['useDerivedStateWithModel', (dep: FemoModel<number>, model: FemoModel<number>) => (
+      useDerivedStateWithModel(model, (s) => s + dep(), [dep], false)[0]
+    )],
+  ])('%s calculates once when dependency is replaced while hidden', async (_name, useDerived) => {
+    const model = glue(0);
+    const deps = [glue(1), glue(10)];
+    const App = ({ index }: { index: number }) => <>{useDerived(deps[index], model)}</>;
+    const { container, rerender } = render(<Activity mode="visible"><App index={0} /></Activity>);
+    await later(undefined, 50);
+    rerender(<Activity mode="hidden"><App index={0} /></Activity>);
+    await later(undefined, 50);
+    rerender(<Activity mode="hidden"><App index={1} /></Activity>);
+    await later(undefined, 50);
+    rerender(<Activity mode="visible"><App index={1} /></Activity>);
+    await later(undefined, 50);
+    expect(container.textContent).toBe('10');
+    act(() => { deps[1](20); });
+    expect(container.textContent).toBe('30');
+  });
+
+  test('model and dependencies changed one after another while hidden', async () => {
+    const model = glue(1);
+    const deps = [glue(1), glue(10)];
+    const App = ({ index }: { index: number }) => (
+      <>{useDerivedStateWithModel(model, (s) => s * deps[index](), [deps[index]])[0]}</>
+    );
+    const { container, rerender } = render(<Activity mode="visible"><App index={0} /></Activity>);
+    await later(undefined, 50);
+    rerender(<Activity mode="hidden"><App index={0} /></Activity>);
+    await later(undefined, 50);
+    model(5);
+    rerender(<Activity mode="hidden"><App index={1} /></Activity>);
+    await later(undefined, 50);
+    rerender(<Activity mode="visible"><App index={1} /></Activity>);
+    await later(undefined, 50);
+    expect(container.textContent).toBe('50');
+    expect(model()).toBe(50);
   });
 
   test('onChange is called for requests after being visible again', async () => {

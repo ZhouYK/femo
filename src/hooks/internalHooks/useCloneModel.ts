@@ -89,7 +89,11 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
     }
     updateStatus((prevState) => {
       // 如果相等，则不更新
-      if (prevState.loading === s.loading && prevState.successful === s.successful) return prevState;
+      if (
+        prevState.loading === s.loading
+        && prevState.successful === s.successful
+        && Object.is(prevState.error ?? null, s.error ?? null)
+      ) return prevState;
       return {
         ...prevState,
         ...s,

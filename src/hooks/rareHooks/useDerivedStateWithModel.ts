@@ -13,7 +13,7 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
 
   const unsubCallbackRef = useRef<() => void>();
   const detachedRef = useRef(false);
-  // cleanup 时 model 和依赖的值，用于 effect 重新执行时判断期间是否有变更
+  // cleanup 时（或者之后最近一次计算时）model 和依赖的值，用于 effect 重新执行时判断是否有变更
   const detachedDataRef = useRef<{ state: S; depStates: Map<FemoModel<any>, any>; }>();
 
   const keepSilentRef = useRef(keepSilent);
@@ -59,8 +59,20 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     runtimeVar.runtimeFromDerived = false;
   }, []);
 
+  const getDepStates = (ds: any[]) => {
+    const models: FemoModel<any>[] = isArray(ds) ? ds.filter((d) => isModel(d)) : [];
+    return new Map(models.map((d) => [d, d()]));
+  };
+
   const callWhenChange = (silent = true) => {
     updateState(callback((modelRef.current as FemoModel<S>)()), silent);
+    // cleanup 之后的渲染也可能触发计算，需要更新记录的值，避免 effect 重新执行时重复计算
+    if (detachedRef.current) {
+      detachedDataRef.current = {
+        state: (modelRef.current as FemoModel<S>)(),
+        depStates: getDepStates(cachedDeps.current),
+      };
+    }
   };
 
   const [map] = useState(() => new Map<FemoModel<any>, () => void>());
@@ -114,7 +126,7 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   useReattach(detachedRef, () => {
     detachedDataRef.current = {
       state: (modelRef.current as FemoModel<S>)(),
-      depStates: new Map(Array.from(map.keys()).map((d) => [d, d()])),
+      depStates: getDepStates(cachedDeps.current),
     };
     unsubCallbackRef.current?.();
     map.forEach((unsub) => unsub());
@@ -130,8 +142,8 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     if (!Object.is(s, state)) {
       subscribeCallback(s);
     }
-    // 依赖在期间有变更，则重新计算。期间新增的依赖在渲染时已经计算过，但之后可能又变更了，所以也重新计算
-    if (Array.from(map.keys()).some((d) => !depStates.has(d) || !Object.is(d(), depStates.get(d)))) {
+    // 依赖在期间有变更，则重新计算
+    if (Array.from(map.keys()).some((d) => !Object.is(d(), depStates.get(d)))) {
       callWhenChange(false);
     }
   });
