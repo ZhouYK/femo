@@ -6,20 +6,26 @@ const later = <T, >(value: T, time: number) => new Promise<T>((resolve) => {
   setTimeout(() => resolve(value), time);
 });
 
-// 普通的异步更新不处理竞争，重叠时以最后完成的为准，页面需要和 model 保持一致
-describe('overlapped async updates without race', () => {
-  const setup = () => {
-    const model = glue<any>(0);
+// 重叠的异步更新可能会先后完成，每次完成后页面都需要和 model 保持一致
+describe('overlapped async updates', () => {
+  const setup = (initialState: any = 0) => {
+    const model = glue<any>(initialState);
     const onCommit = jest.fn();
     let cloned: any;
     const App = () => {
       const [state, clonedModel] = useModel(model);
       cloned = clonedModel;
       React.useLayoutEffect(() => { onCommit(state); });
-      return <>{state}</>;
+      return <>{JSON.stringify(state)}</>;
     };
     const { container } = render(<App />);
-    return { model, onCommit, container, update: (value: any) => cloned(value) };
+    return {
+      model,
+      onCommit,
+      container,
+      update: (value: any) => cloned(value),
+      race: (value: any) => cloned.race(value),
+    };
   };
 
   test('completed in order', async () => {
@@ -42,6 +48,22 @@ describe('overlapped async updates without race', () => {
     await later(undefined, 120);
     expect(model()).toBe(1);
     expect(container.textContent).toBe('1');
+  });
+
+  // merge 策略下，多个 race 不会互相取消
+  test('race with merge policy', async () => {
+    const { model, onCommit, container, race } = setup({});
+    model.config({ updatePolicy: 'merge' });
+    onCommit.mockClear();
+    act(() => {
+      race(later({ a: 1 }, 10));
+      race(later({ b: 2 }, 60));
+    });
+    await later(undefined, 120);
+    expect(model()).toEqual({ a: 1, b: 2 });
+    expect(container.textContent).toBe('{"a":1,"b":2}');
+    // loading 一次，每个请求完成各一次
+    expect(onCommit.mock.calls).toEqual([[{}], [{ a: 1 }], [{ a: 1, b: 2 }]]);
   });
 
   test('a single update commits once for loading and once for data', async () => {
