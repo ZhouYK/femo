@@ -1,15 +1,6 @@
 import {FC, ReactNode} from 'react';
-import { RuntimeVar } from './src/core/runtimeVar';
-import {DerivedSpace} from './src/hooks/rareHooks/useBatchDerivedStateToModel';
-import {
-  promiseDeprecated,
-  promiseDeprecatedFromClonedModel,
-  promiseDeprecatedFromLocalService, promiseDeprecatedFromLocalServicePure,
-  pureServiceKey
-} from './src/core/constants';
-import {ErrorFlag} from './src/core/genRaceQueue';
 
-
+// 不要在这里引用 src 中的文件：用户的项目会一起检查它们，skipLibCheck 不能跳过
 export type Unpacked<T> = T extends Promise<infer U> ? U : T;
 export type isType<T, S> = T extends S ? Unpacked<T> : never;
 type Transfer<T> = T extends (...args: any) => any ? Unpacked<ReturnType<T>> : never;
@@ -75,7 +66,7 @@ export interface ServiceStatus<S, D = any> extends LoadingStatus {
   service:  LocalService<S, D>;
 }
 
-export type LocalServiceHasStatus<T> = LocalService<T> & { [pureServiceKey]?: LocalService<T> };
+export type LocalServiceHasStatus<T> = LocalService<T>;
 
 
 export interface SuspenseOptions {
@@ -158,11 +149,12 @@ export interface InjectProps {
 export interface IndividualServiceOptions {
   bubble?: boolean;
 }
+
+export type ErrorFlag = 'promiseDeprecated' | 'promiseDeprecatedFromClonedModel' | 'promiseDeprecatedFromLocalService' | 'promiseDeprecatedFromLocalServicePure';
+
 export type RacePromise = Promise<any> & {
-  [promiseDeprecated]?: boolean;
-  [promiseDeprecatedFromClonedModel]?: boolean;
-  [promiseDeprecatedFromLocalService]?: boolean;
-  [promiseDeprecatedFromLocalServicePure]?: boolean;
+  [key in ErrorFlag]?: boolean;
+} & {
   originId?: number;
 };
 
@@ -174,6 +166,36 @@ export interface RaceQueueObj {
   replace: (p: Promise<any>, by?: any) => void;
   slice: (start: number, end?: number) => Promise<any>[]
   __UNSAFE__getQueue: () => (Promise<any>[]) | null
+}
+
+export interface PreviousDerivedStatus<T = any> {
+  source: T;
+  prev: PreviousDerivedStatus;
+  stateChanged?: boolean;
+}
+
+export interface DerivedSpace<S, T = any> {
+  source: T;
+  callback: (nextSource: T, prevSource: T, state: S, previousStatus: PreviousDerivedStatus) => S;
+}
+
+export interface RuntimeUpdateOrigin {
+  updateType: 1; // 1 代表通过 useModel 更新（目前只有 useModel 才允许 service 更新）; 其他代表直接通过 model 更新；
+  callbackIds: number[]; // 回调函数的唯一标识（ onUpdate、onChange、subscribe 注册的 callback 的 id）
+}
+
+export interface RuntimeVar {
+  runtimePromiseDeprecatedFlag: ErrorFlag;
+  runtimeDepsModelCollectedMap: Map<FemoModel<any>, number>;
+  runtimeRacePromiseContext: string;
+  runtimeUpdateOrigin: RuntimeUpdateOrigin | null;
+  runtimeUpdateOriginId: number | null;
+  runtimeBeginOriginId: number | null;
+  runtimeBindType: BindType;
+  runtimeListenType: ListenType;
+  runtimeRacePromisesCollectedSet: Set<RacePromise> | null;
+  runtimeNoPreTreat: boolean;
+  runtimeFromDerived: boolean;
 }
 
 export const promiseDeprecatedError: string;

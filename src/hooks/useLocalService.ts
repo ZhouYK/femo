@@ -3,10 +3,10 @@ import {
   IndividualServiceOptions,
   LoadingStatus,
   LocalService,
-  LocalServiceHasStatus,
 } from '../../index';
 import {
   promiseDeprecatedFromLocalService, promiseDeprecatedFromLocalServicePure,
+  LocalServiceWithPure,
   pureServiceKey,
   resolveCatchError
 } from '../core/constants';
@@ -22,7 +22,7 @@ const useLocalService = <S, D>(service: LocalService<S, D>, options?: Individual
   const detachedRef = useRef(false);
   // cleanup 之后产生的状态，等 effect 重新执行时再更新
   const pendingStatusRef = useRef<LoadingStatus | null>(null);
-  const serviceRef = useRef<LocalServiceHasStatus<S>>(service);
+  const serviceRef = useRef<LocalServiceWithPure<S>>(service);
   serviceRef.current = service;
   const optionsRef = useRef({
     ...defaultOptions,

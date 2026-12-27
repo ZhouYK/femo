@@ -1,4 +1,4 @@
-import { BindType, Callback, FemoModel, HandleFunc, RacePromise } from '../../index';
+import { BindType, Callback, ErrorFlag, FemoModel, HandleFunc, RacePromise, RuntimeUpdateOrigin } from '../../index';
 import { composeReducer, isArray, isAsync, isDevelopment, isTagged, mergeCurToPre, tagPromise } from '../tools';
 import {
   defaultGlueConfig, GlueConflictPolicy,
@@ -7,8 +7,8 @@ import {
   promiseDeprecated,
   underModelCallbackContext,
 } from './constants';
-import genRaceQueue, { ErrorFlag, errorFlags, promiseDeprecatedError } from './genRaceQueue';
-import runtimeVar, { RuntimeUpdateOrigin } from './runtimeVar';
+import genRaceQueue, { errorFlags, promiseDeprecatedError } from './genRaceQueue';
+import runtimeVar from './runtimeVar';
 import subscribe from './subscribe';
 import { callbackToModelsMap, modelToCallbacksMap, modelToRacePromisesMap } from './unsubscribe';
 

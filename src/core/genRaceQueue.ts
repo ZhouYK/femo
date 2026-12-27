@@ -1,4 +1,4 @@
-import { RacePromise, RaceQueueObj } from '../../index';
+import { ErrorFlag, RacePromise, RaceQueueObj } from '../../index';
 import { isAsync, isPromise } from '../tools';
 import {
   promiseDeprecated,
@@ -7,8 +7,7 @@ import {
   promiseDeprecatedFromLocalServicePure
 } from './constants';
 
-export type ErrorFlag = typeof promiseDeprecated | typeof promiseDeprecatedFromClonedModel | typeof promiseDeprecatedFromLocalService | typeof promiseDeprecatedFromLocalServicePure;
-export const errorFlags = [promiseDeprecated, promiseDeprecatedFromClonedModel, promiseDeprecatedFromLocalService, promiseDeprecatedFromLocalServicePure];
+export const errorFlags: ErrorFlag[] = [promiseDeprecated, promiseDeprecatedFromClonedModel, promiseDeprecatedFromLocalService, promiseDeprecatedFromLocalServicePure];
 
 export const promiseDeprecatedError = 'the promise is deprecated by race condition';
 export const isRaceError = (error: any) =>  error === promiseDeprecatedError;

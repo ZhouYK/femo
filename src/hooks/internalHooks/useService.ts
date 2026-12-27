@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef } from 'react';
-import { FemoModel, LocalService, LocalServiceHasStatus, RaceFn, Service, ServiceOptions } from '../../../index';
+import { FemoModel, LocalService, RaceFn, Service, ServiceOptions } from '../../../index';
 import {
   promiseDeprecatedFromLocalService,
   promiseDeprecatedFromLocalServicePure,
+  LocalServiceWithPure,
   pureServiceKey
 } from '../../core/constants';
 import { isRaceError } from '../../core/genRaceQueue';
@@ -60,7 +61,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
   modelRef.current = model;
 
   // 只更新 state，不改变 loading、successful、error 等异步状态
-  const localServicePure = useCallback<LocalServiceHasStatus<T>>((data) => {
+  const localServicePure = useCallback<LocalServiceWithPure<T>>((data) => {
     const state = modelRef.current();
     // 如果没有传入 service 说明不应该由途径去更新 model，这就应该直接返回。为了和 race 的返回保持一致，所以这里就返回了一个 promise。并且由于没有走
     // model 的更新，所以不用担心异步竞争的问题
@@ -70,7 +71,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
   }, []);
 
   // 更新 state，且异步更新会改变 loading、successful、error 等异步状态
-  const localServiceHasStatus = useCallback<LocalServiceHasStatus<T>>((data) => {
+  const localServiceHasStatus = useCallback<LocalServiceWithPure<T>>((data) => {
     const state = clonedModelRef.current();
     // 同上
     if (!serviceRef.current) return Promise.resolve(state);

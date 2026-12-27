@@ -1,16 +1,6 @@
 import {useState} from 'react';
-import {FemoModel} from '../../../index';
+import {DerivedSpace, FemoModel, PreviousDerivedStatus} from '../../../index';
 import useModel from '../useModel';
-
-interface PreviousDerivedStatus<T = any> {
-  source: T;
-  prev: PreviousDerivedStatus;
-  stateChanged?: boolean;
-}
-export interface DerivedSpace<S, T = any> {
-  source: T;
-  callback: (nextSource: T, prevSource: T, state: S, previousStatus: PreviousDerivedStatus) => S;
-}
 
 /**
  * 批量监听衍生数据生成的条件

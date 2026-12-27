@@ -1,4 +1,4 @@
-import { GlueConfig, ServiceOptions } from '../../index';
+import { GlueConfig, LocalService, ServiceOptions } from '../../index';
 
 export const promiseDeprecated = 'promiseDeprecated';
 export const manualThrownError = 'manual thrown error';
@@ -7,6 +7,7 @@ export const promiseTouchedByModel = Symbol('promiseTouchedByModel');
 export const gluerUniqueFlagKey = Symbol('gluerUniqueFlagKey');
 export const gluerUniqueFlagValue = Symbol('gluerUniqueFlagValue');
 export const pureServiceKey = Symbol('pureService');
+export type LocalServiceWithPure<T> = LocalService<T> & { [pureServiceKey]?: LocalService<T> };
 export const promiseDeprecatedFromLocalService = 'promiseDeprecatedFromLocalService';
 export const promiseDeprecatedFromLocalServicePure = 'promiseDeprecatedFromLocalServicePure';
 export const resolveCatchError = 'resolvePromiseCatchError';

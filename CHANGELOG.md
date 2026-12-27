@@ -9,6 +9,7 @@
 
   ⚠️ 同时到达的请求不再依次等待。如果 service 中对组件外的 model 使用了 `race`，不同的请求会互相竞争，被竞争掉的请求会报错，由浏览器重新加载
 - 修复服务端使用 `renderToString` 渲染 `Inject` 的组件时，缓存会一直增长的问题
+- 修复使用 React 19 的 TypeScript 项目引入 femo 会报类型错误，导致 Next.js 构建失败的问题（[#100](https://github.com/ZhouYK/femo/issues/100)）
 - README 改正 `Inject` 的示例，说明 `suspense.key` 需要怎样包含请求参数
 
 ## 3.3.4
