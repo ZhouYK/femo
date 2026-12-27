@@ -12,8 +12,12 @@ const useException = (...args: ExceptionJudge[]): ManualException => {
       throw manualThrownError;
     }
   };
-  useEffect(() => () => {
-    unmount.current = true;
+  useEffect(() => {
+    // effect 可能会重复执行（比如 StrictMode、Activity），需要重置
+    unmount.current = false;
+    return () => {
+      unmount.current = true;
+    };
   }, []);
   return exception.current;
 }

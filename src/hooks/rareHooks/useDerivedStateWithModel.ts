@@ -4,6 +4,7 @@ import runtimeVar from '../../core/runtimeVar';
 import subscribe from '../../core/subscribe';
 import { Callback, FemoModel } from '../../../index';
 import {isArray, isModel} from '../../tools';
+import useReattach from '../internalHooks/useReattach';
 
 const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (state: S) => S, deps: any[], callWhenInitial = true, keepSilent = false): [S] => {
   const modelRef = useRef<FemoModel<S>>();
@@ -11,8 +12,9 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   const noticeChangeRef = useRef<S>(model());
 
   const unsubCallbackRef = useRef<() => void>();
-  // 解除订阅时 model 的值，用于重新订阅时判断期间是否有变更
-  const stateWhenUnsubRef = useRef<S>();
+  const detachedRef = useRef(false);
+  // cleanup 时 model 和依赖的值，用于 effect 重新执行时判断期间是否有变更
+  const detachedDataRef = useRef<{ state: S; depStates: Map<FemoModel<any>, any>; }>();
 
   const keepSilentRef = useRef(keepSilent);
   keepSilentRef.current = keepSilent;
@@ -29,29 +31,12 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   }, []);
 
   // 如果需要监听 model 变化
-  if (modelRef.current !== model) {
+  // cleanup 之后不新增订阅，等 effect 重新执行时再绑定
+  if (!detachedRef.current && modelRef.current !== model) {
     unsubCallbackRef.current?.();
     unsubCallbackRef.current = subscribe([model], subscribeCallback, false, true);
   }
   modelRef.current = model;
-
-  useEffect(() => {
-    // effect 可能会重复执行（比如 StrictMode、Activity），如果订阅已经在 cleanup 中解除，则需要重新订阅
-    if (!unsubCallbackRef.current) {
-      const currentModel = modelRef.current as FemoModel<S>;
-      unsubCallbackRef.current = subscribe([currentModel], subscribeCallback, false, true);
-      const s = currentModel();
-      // 补上解除订阅期间的变更
-      if (!Object.is(s, stateWhenUnsubRef.current)) {
-        subscribeCallback(s);
-      }
-    }
-    return () => {
-      unsubCallbackRef.current?.();
-      unsubCallbackRef.current = undefined;
-      stateWhenUnsubRef.current = modelRef.current?.();
-    };
-  }, []);
 
   const updateState = useCallback((s: S, silent = true) => {
     // silent 是控制 deps 中 model 的变更刷新的
@@ -78,16 +63,16 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     updateState(callback((modelRef.current as FemoModel<S>)()), silent);
   };
 
-  const [map] = useState(() => new Map());
+  const [map] = useState(() => new Map<FemoModel<any>, () => void>());
 
   const analyzeDeps = (ds: any[]) => {
-    if (!isArray(ds)) return;
+    if (!isArray(ds) || detachedRef.current) return;
     for (let i = 0; i < ds.length; i += 1) {
       const d = ds[i];
       if (isModel(d)) {
         if (map.has(d)) {
           // 解绑
-          map.get(d)();
+          map.get(d)?.();
         }
         // 绑定
         map.set(d, (d as FemoModel<any>).onChange(() => {
@@ -124,13 +109,32 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
       }
     }
   }
-  useEffect(() => () => {
-    const unsubscribes = Array.from(map.values());
-    for (let i = 0; i < unsubscribes.length; i += 1) {
-      unsubscribes[i]();
-    }
+
+  // 需要放在下面更新 model 的 effect 之前，先补上期间的变更，避免用旧的值覆盖 model
+  useReattach(detachedRef, () => {
+    detachedDataRef.current = {
+      state: (modelRef.current as FemoModel<S>)(),
+      depStates: new Map(Array.from(map.keys()).map((d) => [d, d()])),
+    };
+    unsubCallbackRef.current?.();
+    map.forEach((unsub) => unsub());
     map.clear();
-  }, []);
+  }, () => {
+    const { state, depStates } = detachedDataRef.current as NonNullable<typeof detachedDataRef.current>;
+    detachedDataRef.current = undefined;
+    const currentModel = modelRef.current as FemoModel<S>;
+    unsubCallbackRef.current = subscribe([currentModel], subscribeCallback, false, true);
+    analyzeDeps(cachedDeps.current);
+
+    const s = currentModel();
+    if (!Object.is(s, state)) {
+      subscribeCallback(s);
+    }
+    // 依赖在期间有变更，则重新计算。期间新增的依赖在渲染时已经计算过，但之后可能又变更了，所以也重新计算
+    if (Array.from(map.keys()).some((d) => !depStates.has(d) || !Object.is(d(), depStates.get(d)))) {
+      callWhenChange(false);
+    }
+  });
 
   // 通知其他监听了 model 的地方
   // 因为很可能有副作用，所以放 useEffect

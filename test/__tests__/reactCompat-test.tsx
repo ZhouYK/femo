@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { glue, useDerivedState, useDerivedStateWithModel, useModel } from '../../src';
 import { modelToCallbacksMap } from '../../src/core/unsubscribe';
-import { act, isDevelopment, isProduction, reactMajor, render, testKnownIssue } from '../utils/react';
+import { act, reactMajor, render, testKnownIssue } from '../utils/react';
 
 const { StrictMode, Suspense } = React;
 const Activity = (React as any).Activity as React.FC<{ mode: 'visible' | 'hidden' }> | undefined;
@@ -22,10 +22,7 @@ const expectText = async (container: HTMLElement, text: string) => {
 };
 
 describe('StrictMode', () => {
-  // 18+ 的开发包会在 StrictMode 下重复执行 effect
-  const effectsRunTwice = reactMajor >= 18 && !isProduction;
-
-  testKnownIssue({ when: effectsRunTwice && !isDevelopment, issue: 'femo#71', expected: '1', received: '0' }, 'useModel sync update', () => {
+  test('useModel sync update', () => {
     const model = glue(0);
     const App = () => <>{useModel(model)[0]}</>;
     const { container } = render(<StrictMode><App /></StrictMode>);
@@ -33,7 +30,7 @@ describe('StrictMode', () => {
     expect(container.textContent).toBe('1');
   });
 
-  testKnownIssue({ when: effectsRunTwice, issue: 'femo#70', expected: 'data:false', received: 'init:true' }, 'useModel async service', async () => {
+  test('useModel async service', async () => {
     const App = () => {
       const [state, , { loading }] = useModel('init', () => later('data', 5), []);
       return <>{`${state}:${loading}`}</>;
@@ -70,20 +67,20 @@ describe('StrictMode', () => {
     return container;
   };
 
-  testKnownIssue({ when: !isDevelopment, issue: 'femo#71', expected: '1', received: '0' }, 'useModel updates after being visible again', async () => {
+  test('useModel updates after being visible again', async () => {
     const model = glue(0);
     const container = await renderInActivity(() => <>{useModel(model)[0]}</>);
     act(() => { model(1); });
     expect(container.textContent).toBe('1');
   });
 
-  testKnownIssue({ when: true, issue: 'femo#71', expected: '1', received: '0' }, 'useModel shows the update made while hidden', async () => {
+  test('useModel shows the update made while hidden', async () => {
     const model = glue(0);
     const container = await renderInActivity(() => <>{useModel(model)[0]}</>, () => { model(1); });
     await expectText(container, '1');
   });
 
-  testKnownIssue({ when: true, issue: 'femo#70', expected: 'data:false', received: 'init:true' }, 'useModel async update after being visible again', async () => {
+  test('useModel async update after being visible again', async () => {
     let update: (data: Promise<string>) => void = () => undefined;
     const container = await renderInActivity(() => {
       const [state, model, { loading }] = useModel('init');
