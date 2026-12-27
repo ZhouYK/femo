@@ -29,6 +29,13 @@ export default {
       babelHelpers: 'runtime',
       extensions: ['.js', '.jsx', '.ts', '.tsx'],
     } ),
-    terser(),
+    terser({
+      compress: {
+        global_defs: {
+          // 浏览器中没有 process，需要在构建时替换
+          'process.env.NODE_ENV': 'production',
+        },
+      },
+    }),
   ]
 }
