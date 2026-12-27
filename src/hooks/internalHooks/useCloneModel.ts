@@ -82,7 +82,8 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
     }
   });
 
-  const syncUpdateStatus = (s: LoadingStatus) => {
+  // force：状态没有变化时也刷新组件
+  const syncUpdateStatus = (s: LoadingStatus, force = false) => {
     if (detachedRef.current) {
       pendingStatusRef.current = s;
       return;
@@ -90,7 +91,8 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
     updateStatus((prevState) => {
       // 如果相等，则不更新
       if (
-        prevState.loading === s.loading
+        !force
+        && prevState.loading === s.loading
         && prevState.successful === s.successful
         && Object.is(prevState.error ?? null, s.error ?? null)
       ) return prevState;
@@ -164,11 +166,13 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
         return resolveCatchError;
       }).then((info) => {
         if (info === resolveCatchError) return;
+        // 异步更新静默了订阅的回调，需要在这里刷新组件
+        // 多个普通异步更新重叠时，先完成的已经把状态改成了成功，后完成的状态没有变化，但是数据变了
         syncUpdateStatus({
           successful: true,
           loading: false,
           error: null,
-        });
+        }, true);
       })
       return p;
     };

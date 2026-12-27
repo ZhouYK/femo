@@ -2,6 +2,8 @@
 
 ## 未发布
 
+- 修复组件中多个普通异步更新重叠时，页面显示的数据可能和 model 不一致的问题
+- 修复 `useDerivedState`、`useDerivedStateWithModel`、`useBatchDerivedModel` 的 callback 返回函数时，得到错误数据的问题。返回的函数会作为数据保存，不会被执行
 - 修复 React 17 下，`useDerivedState`、`useDerivedStateWithModel` 依赖 model 时，显示可能落后一次更新的问题（[#73](https://github.com/ZhouYK/femo/issues/73)）
 
 ## 3.3.2
