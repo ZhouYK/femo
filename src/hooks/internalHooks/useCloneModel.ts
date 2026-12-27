@@ -18,6 +18,7 @@ import { defaultReducer } from '../../core/glue';
 import runtimeVar from '../../core/runtimeVar';
 import { isAsync, isModel } from '../../tools';
 import useReattach from './useReattach';
+import useSafeUpdate from './useSafeUpdate';
 import useServerRelease from './useServerRelease';
 
 /**
@@ -85,13 +86,14 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
     }
   });
 
+  const safeUpdate = useSafeUpdate();
   // force：状态没有变化时也刷新组件
   const syncUpdateStatus = (s: LoadingStatus, force = false) => {
     if (detachedRef.current) {
       pendingStatusRef.current = s;
       return;
     }
-    updateStatus((prevState) => {
+    safeUpdate(() => updateStatus((prevState) => {
       // 如果相等，则不更新
       if (
         !force
@@ -103,7 +105,7 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
         ...prevState,
         ...s,
       }
-    });
+    }));
   }
 
   const syncFromControl = (state: ServiceControl) => {

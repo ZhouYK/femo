@@ -1,5 +1,11 @@
 # 更新日志
 
+## 未发布
+
+- 修复 React 17 中，组件因为 Suspense 挂起时，从外部更新它订阅的 model 会无限渲染、页面卡死的问题。React 18 使用 `ReactDOM.render` 时也会遇到（[#103](https://github.com/ZhouYK/femo/issues/103)）
+
+  ⚠️ 在 model 的回调中新增的订阅，从下一次更新开始才会收到通知。之前当次更新也会通知它
+
 ## 3.4.0
 
 新增 `SuspenseProvider`，修复服务端渲染串用数据的问题。只在浏览器中渲染的项目可以直接升级。

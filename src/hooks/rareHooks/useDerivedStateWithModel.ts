@@ -5,6 +5,7 @@ import subscribe from '../../core/subscribe';
 import { Callback, FemoModel } from '../../../index';
 import {isArray, isModel} from '../../tools';
 import useReattach from '../internalHooks/useReattach';
+import useSafeUpdate from '../internalHooks/useSafeUpdate';
 import useServerRelease from '../internalHooks/useServerRelease';
 
 const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (state: S) => S, deps: any[], callWhenInitial = true, keepSilent = false): [S] => {
@@ -21,7 +22,11 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   const keepSilentRef = useRef(keepSilent);
   keepSilentRef.current = keepSilent;
 
-  const [, refresh] = useState({});
+  const [, setRefreshFlag] = useState({});
+  const safeUpdate = useSafeUpdate();
+  const refresh = useCallback(() => {
+    safeUpdate(() => setRefreshFlag({}));
+  }, []);
   const subscribeCallback = useCallback<Callback>((s) => {
     noticeChangeRef.current = s;
 
@@ -29,7 +34,7 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     if (keepSilentRef.current) {
       return;
     }
-    refresh({});
+    refresh();
   }, []);
 
   // 如果需要监听 model 变化
@@ -54,7 +59,7 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     // 只有 deps 中的 model 才会是 false，这时允许刷新组件
     // 需要放在最后：React 17 可能会在这里同步渲染，要先写入最新的值
     if (!silent) {
-      refresh({});
+      refresh();
     }
   }, []);
 

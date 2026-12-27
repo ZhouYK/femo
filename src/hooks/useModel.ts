@@ -7,6 +7,7 @@ import { modelToRacePromisesMap } from '../core/unsubscribe';
 import { isModel } from '../tools';
 import useCloneModel from './internalHooks/useCloneModel';
 import useReattach from './internalHooks/useReattach';
+import useSafeUpdate from './internalHooks/useSafeUpdate';
 import useServerRelease from './internalHooks/useServerRelease';
 import useService from './internalHooks/useService';
 import {defaultServiceOptions} from '../core/constants';
@@ -50,6 +51,7 @@ const useModel = <S = any, D = any>(initState: FemoModel<S> | S | (() => S), ser
   optionsRef.current = finalOptions;
 
   const [, updateState] = useState<any>(null);
+  const safeUpdate = useSafeUpdate();
   const subscribeCallback = useCallback((_modelData: S) => {
     // 这里的回调并不会每次变更都执行，因为做了优化
     // 每次异步更新不同的数据成功时，都不会执行这里
@@ -58,7 +60,7 @@ const useModel = <S = any, D = any>(initState: FemoModel<S> | S | (() => S), ser
     // 所以options中的onChange不应该放在这里
 
     // 修复bug：不应该用modelData来触发组件更新，因为有可能走到这个回调里面的modelData前后两次一样，因为中间model.silent更新了数据。
-    updateState({});
+    safeUpdate(() => updateState({}));
   }, []);
 
   const modelRef = useRef<typeof model | undefined>(undefined);

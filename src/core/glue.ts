@@ -165,35 +165,38 @@ function glue(...args: any[]) {
         }
 
         const onUpdateListenTypeCallback: Callback[] = [];
-        const cbs = modelToCallbacksMap.get(fn) as Set<Callback>;
+        const cbs = modelToCallbacksMap.get(fn);
+        // 只通知更新时已有的订阅：回调可能会同步渲染组件，从而新增订阅，直接遍历 cbs 会一直执行下去
+        const notify = (handler: (callback: Callback) => void) => Array.from(cbs ?? []).forEach((callback) => {
+          // 可能在前面的回调中解除了
+          if (callback !== mutedCallback && cbs?.has(callback)) handler(callback);
+        });
         if (!(Object.is(data, glueState))) {
           glueState = data;
-          cbs?.forEach((callback) => {
-            if (callback !== mutedCallback) {
-              if (callbackToModelsMap.has(callback)) {
-                if (isInvalidCallback(callback)) return;
-                if (isOnUpdateListenTypeCallback(callback)) {
-                  onUpdateListenTypeCallback.push(callback);
-                  return;
-                }
-
-                const mods = callbackToModelsMap.get(callback) as Set<FemoModel<any>>;
-                // mods里面不管有没有当前model都去执行callback
-                // 这里可能出现callback对应的mods中没有当前model，什么情况下会出现这种情况？
-                // 当同一个callback被绑定到不同的模型依赖数组上时，callback对应的模型依赖数组总以最后一个绑定的模型依赖数组为准。
-                /**
-                 * const callback = (dataArr, state) => {};
-                 * model_a.watch([model_b, model_c], callback);
-                 * model_d.watch([model_e, model_f], callback);
-                 * 当model_e变化时，callback会执行，注入callback的dataArr会是[model_e, model_f];
-                 * 当model_b变化时，callback也会执行，但此时注入callback的dataArr会是[model_e, model_f]。
-                 */
-
-                const values = Array.from(mods).reduce((pre, cur) => {
-                  return [...pre, cur()];
-                }, [] as any);
-                callback(...values);
+          notify((callback) => {
+            if (callbackToModelsMap.has(callback)) {
+              if (isInvalidCallback(callback)) return;
+              if (isOnUpdateListenTypeCallback(callback)) {
+                onUpdateListenTypeCallback.push(callback);
+                return;
               }
+
+              const mods = callbackToModelsMap.get(callback) as Set<FemoModel<any>>;
+              // mods里面不管有没有当前model都去执行callback
+              // 这里可能出现callback对应的mods中没有当前model，什么情况下会出现这种情况？
+              // 当同一个callback被绑定到不同的模型依赖数组上时，callback对应的模型依赖数组总以最后一个绑定的模型依赖数组为准。
+              /**
+               * const callback = (dataArr, state) => {};
+               * model_a.watch([model_b, model_c], callback);
+               * model_d.watch([model_e, model_f], callback);
+               * 当model_e变化时，callback会执行，注入callback的dataArr会是[model_e, model_f];
+               * 当model_b变化时，callback也会执行，但此时注入callback的dataArr会是[model_e, model_f]。
+               */
+
+              const values = Array.from(mods).reduce((pre, cur) => {
+                return [...pre, cur()];
+              }, [] as any);
+              callback(...values);
             }
           });
         }
@@ -204,12 +207,10 @@ function glue(...args: any[]) {
           })
         } else {
           // 如果没有，则要自己筛选
-          cbs?.forEach((callback) => {
-            if (callback !== mutedCallback) {
-              if (isOnUpdateListenTypeCallback(callback)) {
-                if (isInvalidCallback(callback)) return;
-                callback(glueState);
-              }
+          notify((callback) => {
+            if (isOnUpdateListenTypeCallback(callback)) {
+              if (isInvalidCallback(callback)) return;
+              callback(glueState);
             }
           })
         }
