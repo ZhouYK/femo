@@ -3,6 +3,7 @@
 ## 未发布
 
 - 修复多个组件加载同一个 model 时，先发起的组件一直处于 loading 的问题。现在会等到取代它的更新结束（[#108](https://github.com/ZhouYK/femo/issues/108)）
+- 修复使用 `suspense.persist` 且 `key` 不变时，在 `startTransition` 或 `useDeferredValue` 中改变依赖会不停地发起请求的问题（[#112](https://github.com/ZhouYK/femo/issues/112)）
 
 ## 3.4.0
 

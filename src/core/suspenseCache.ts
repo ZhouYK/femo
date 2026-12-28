@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { isServer } from './serverRelease';
 
-export type CustomerPromise<T = any> = { success?: boolean; data?: T; error?: any; }  & Promise<T>;
+export type CustomerPromise<T = any> = { success?: boolean; data?: T; error?: any; expiring?: boolean; }  & Promise<T>;
 
 export interface SuspenseCache {
   // shared：所有组件共用；scoped：只属于一次服务端渲染；missing：服务端渲染时没有使用 SuspenseProvider，不会写入
