@@ -813,7 +813,7 @@ const Content = () => {
 };
 ```
 
-> ⚠️ 在 React 17，以及使用 ReactDOM.render 的 React 18 中，不要用 suspense 加载组件外的 model。数据返回之前，如果挂起的组件重新渲染，或者它订阅的 model 有更新，页面会无限渲染、失去响应（[#103](https://github.com/ZhouYK/femo/issues/103)）。
+> ⚠️ 在 React 17，以及使用 ReactDOM.render 的 React 18 中，不要在使用组件外 model 的组件中使用 suspense。数据返回之前，如果挂起的组件重新渲染，或者它订阅的 model 有更新，页面可能会无限渲染、失去响应（[#103](https://github.com/ZhouYK/femo/issues/103)）。
 
 父子组件使用同一个 model 时，不需要其他更新，数据返回时就会触发：
 
@@ -854,7 +854,7 @@ const Content = () => {
 
 使用 loading 时，同一个 model 只在一个组件中加载，其他组件用 useModel(model) 读取。如果多个组件同时加载同一个 model，先发起的组件会一直显示加载中。
 
-用 unstable_batchedUpdates 包住更新不能避免这个问题。
+用 unstable_batchedUpdates 包住更新不能可靠地避免这个问题。
 
 #### onChange
 
