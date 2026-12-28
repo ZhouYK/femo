@@ -50,17 +50,29 @@ const checkSuspenseCache = (type: SuspenseCache['type'], key: string, result: an
 
 const EXPIRE_DELAY = 1000;
 
-// 请求结束后，挂起的渲染会马上重试并用掉缓存。过一段时间还在，说明那次更新已经被放弃，需要清理，否则之后会一直使用旧的结果
+const ignore = () => undefined;
+
+// 缓存属于还没有提交的渲染时，不能马上删除，否则 React 重试时又要重新请求。
+// 但是那次渲染可能会被放弃，所以一段时间后还在就要清理，避免之后一直使用旧的结果。
+// 到时间后还有其他请求没有结束时，React 可能正在等它们一起显示，等它们结束后再清理
 const expireSuspenseCache = (cache: SuspenseCache['promises'], key: string) => {
   const promise = cache.get(key) as CustomerPromise;
   if (promise.expiring) return;
   promise.expiring = true;
+  const start = () => { setTimeout(expire, EXPIRE_DELAY); };
   const expire = () => {
-    setTimeout(() => {
-      if (cache.get(key) === promise) cache.delete(key);
-    }, EXPIRE_DELAY);
+    if (cache.get(key) !== promise) return;
+    const pending: Promise<any>[] = [];
+    cache.forEach((p) => {
+      if (p.success === undefined) pending.push(p.catch(ignore));
+    });
+    if (pending.length) {
+      Promise.all(pending).then(start);
+    } else {
+      cache.delete(key);
+    }
   };
-  promise.then(expire, expire);
+  promise.then(start, start);
 };
 
 const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, service?: Service<T, D>, deps?: any[], options?: ServiceOptions): [LocalService<T, D>] => {
@@ -103,6 +115,9 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
 
 
   const firstRenderFlagRef = useRef(true);
+  const mountedRef = useRef(false);
+  // 首次渲染使用的缓存
+  const usedPromiseRef = useRef<CustomerPromise | undefined>(undefined);
 
   const susPersist = suspense?.persist;
   let depsIsDifferent = false;
@@ -116,7 +131,11 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
       if (promise.success) {
         // 如果是useIndividualModel或者在发生throw的组件中生成的model，会在初始Suspense完成后完全重新生成（发生Suspense组件的特性：会恢复到throw前状态，再次尝试执行）
         // 所以这里需要将最后的data静默更新到model中去
-        clonedModel.silent(promise.data);
+        // 首次渲染可能重试多次。组件外的 model 只需要更新一次，否则会覆盖等待期间的其他更新
+        if (cacheType === 'scoped' || promise.appliedModel !== model) {
+          promise.appliedModel = model;
+          clonedModel.silent(promise.data);
+        }
         if (firstRenderFlagRef.current) {
           firstRenderFlagRef.current = false;
         }
@@ -214,12 +233,21 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
     if (depsIsDifferent) {
       // 依赖不同，说明缓存属于另一次还没有提交的渲染（比如 startTransition 中的更新）。直接删除会让它重试时重新请求，不断循环
       expireSuspenseCache(cache, susKey);
+    } else if (!mountedRef.current && cacheType === 'shared') {
+      // 首次渲染不一定会提交：同一个 Suspense 中还有其他组件在等待时，这次渲染会被丢弃，组件的状态也不会保留。等挂载后再删除
+      usedPromiseRef.current = cache.get(susKey);
+      expireSuspenseCache(cache, susKey);
     } else {
       cache.delete(susKey);
     }
   }
 
   useEffect(() => {
+    mountedRef.current = true;
+    if (usedPromiseRef.current && cache.get(susKey as string) === usedPromiseRef.current) {
+      cache.delete(susKey as string);
+    }
+    usedPromiseRef.current = undefined;
     return () => {
       cache.delete(susKey as string);
       cacheDeps.delete(susKey as string);
