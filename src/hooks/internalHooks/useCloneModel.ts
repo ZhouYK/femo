@@ -4,19 +4,19 @@ import {
   Callback,
   FemoModel,
   LoadingStatus,
-  RacePromise,
   ServiceControl,
   ServiceOptions, ServiceStatus,
 } from '../../../index';
 import {
   promiseDeprecated,
-  promiseDeprecatedFromClonedModel, promiseDeprecatedFromLocalService,
+  promiseDeprecatedFromClonedModel,
   resolveCatchError,
 } from '../../core/constants';
 import { isRaceError, } from '../../core/genRaceQueue';
 import { defaultReducer } from '../../core/glue';
 import runtimeVar from '../../core/runtimeVar';
 import { isAsync, isModel } from '../../tools';
+import { useRaceTracker, useRaceTrackerEffect } from './useRaceTracker';
 import useReattach from './useReattach';
 import useServerRelease from './useServerRelease';
 
@@ -36,15 +36,6 @@ export const runtimePromiseDeprecatedVarAssignment = <P>(callback: () => Promise
   }
 }
 
-export const isDeprecatedBySelf = (err: any, p: RacePromise, flags: ErrorFlag[]) => {
-  const isDeprecatedError = isRaceError(err);
-  let deprecatedBySelf = false;
-  const l = flags.length;
-  for (let i = 0; i < l; i += 1) {
-    deprecatedBySelf ||= (flags[i] in p);
-  }
-  return isDeprecatedError && deprecatedBySelf;
-}
 /**
  *
  * @param model
@@ -65,6 +56,7 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
   const cacheControlOnChangeUnsub = useRef<(() => void) | undefined>(undefined);
   const cacheModelRef = useRef<FemoModel<T> | undefined>(undefined);
   const underControl = useRef(false);
+  const tracker = useRaceTracker(false);
 
 
   const [status, updateStatus] = useState<LoadingStatus>(() => {
@@ -141,6 +133,7 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
       }
       // 如果传入的不是 异步数据，则直接返回
       if (!async) {
+        tracker.cancel();
         syncUpdateStatus({
           loading: false, // loading 和 successful 更多的是表示 异步的状态
           successful: false, // 如果是同步数据，则将 successful 置为 false；successful 更多的应该表示异步更新才有有意义
@@ -148,6 +141,8 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
         });
         return p;
       }
+      // 需要在更新状态之前：React 同步渲染时，渲染出的子组件可能会马上取代这个请求
+      const { settle, isIgnored } = tracker.track(p);
       syncUpdateStatus({
         loading: true,
         successful: false,
@@ -157,19 +152,17 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
       // catch 和 then 的先后顺序会影响执行顺序
       // 最优先处理错误
       p.catch((err) => {
-        // 如果不是异步竞争引起的异常或者不是clonedModel(包含了local service)引起的异步竞争，则需要设置loading状态
-        // 这里关键是要确定 loading 和 promise 的对应关系，如果 promise 对应的是这里的 loading，则不用设置状态，因为已经上面👆🏻promise外设置了。
-        // 详细信息请看上面的 runtimePromiseDeprecatedVarAssignment 注释
-        if (!isRaceError(err) || !isDeprecatedBySelf(err, p, [promiseDeprecatedFromClonedModel, promiseDeprecatedFromLocalService])) {
-          syncUpdateStatus({
-            loading: false,
-            successful: false,
-            error: isRaceError(err) ? null : err,
-          });
-        }
+        if (isIgnored(isRaceError(err))) return resolveCatchError;
+        settle();
+        syncUpdateStatus({
+          loading: false,
+          successful: false,
+          error: isRaceError(err) ? null : err,
+        });
         return resolveCatchError;
       }).then((info) => {
         if (info === resolveCatchError) return;
+        settle();
         // 异步更新静默了订阅的回调，需要在这里刷新组件
         // 多个普通异步更新重叠时，先完成的已经把状态改成了成功，后完成的状态没有变化，但是数据变了
         syncUpdateStatus({
@@ -202,7 +195,7 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
       // 只有异步数据才静默订阅的回调，因为 loading 变更会刷新组件
       // 同步数据的 loading 等状态可能没有变化，需要靠订阅的回调来刷新
       const muted = customMutedCallback || (async ? mutedCallback : undefined);
-      return statusHandleFn(model.race(r, defaultReducer, muted as Callback), async);
+      return statusHandleFn(tracker.race(() => model.race(r, defaultReducer, muted as Callback)), async);
     };
 
     Object.setPrototypeOf(fn, model);
@@ -252,6 +245,8 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
       }
     }
   });
+
+  useRaceTrackerEffect(tracker, syncUpdateStatus);
 
   return [cacheClonedModelRef.current, {
     ...status,

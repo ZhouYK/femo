@@ -5,13 +5,12 @@ import {
   LocalService,
 } from '../../index';
 import {
-  promiseDeprecatedFromLocalService, promiseDeprecatedFromLocalServicePure,
   LocalServiceWithPure,
   pureServiceKey,
   resolveCatchError
 } from '../core/constants';
 import { isRaceError, } from '../core/genRaceQueue';
-import { isDeprecatedBySelf } from './internalHooks/useCloneModel';
+import { useRaceTracker, useRaceTrackerEffect } from './internalHooks/useRaceTracker';
 import useReattach from './internalHooks/useReattach';
 
 const defaultOptions: IndividualServiceOptions = {
@@ -22,6 +21,7 @@ const useLocalService = <S, D>(service: LocalService<S, D>, options?: Individual
   const detachedRef = useRef(false);
   // cleanup 之后产生的状态，等 effect 重新执行时再更新
   const pendingStatusRef = useRef<LoadingStatus | null>(null);
+  const tracker = useRaceTracker(true);
   const serviceRef = useRef<LocalServiceWithPure<S>>(service);
   serviceRef.current = service;
   const optionsRef = useRef({
@@ -54,7 +54,8 @@ const useLocalService = <S, D>(service: LocalService<S, D>, options?: Individual
   const newService = useCallback<LocalService<S>>((data) => {
     const { bubble } = optionsRef.current;
     const resultService = bubble ? serviceRef.current : serviceRef.current[pureServiceKey] as LocalService<S>;
-    const p = resultService(data);
+    const p = tracker.race(() => resultService(data));
+    const { settle, isIgnored } = tracker.track(p);
     syncUpdateStatus({
       loading: true,
       successful: false,
@@ -62,17 +63,16 @@ const useLocalService = <S, D>(service: LocalService<S, D>, options?: Individual
     // catch 和 then 的先后顺序会影响执行顺序
     // 最优先处理错误
     p.catch((err) => {
-      // 如果不是异步竞争引起的异常，则需要设置loading状态
-      // 详细信息请看 useCloneModel
-      if (!isRaceError(err) || !isDeprecatedBySelf(err, p, [promiseDeprecatedFromLocalService, promiseDeprecatedFromLocalServicePure])) {
-        syncUpdateStatus({
-          loading: false,
-          successful: false,
-        });
-      }
+      if (isIgnored(isRaceError(err))) return resolveCatchError;
+      settle();
+      syncUpdateStatus({
+        loading: false,
+        successful: false,
+      });
       return resolveCatchError;
     }).then((info) => {
       if (info === resolveCatchError) return;
+      settle();
       syncUpdateStatus({
         loading: false,
         successful: true,
@@ -89,6 +89,8 @@ const useLocalService = <S, D>(service: LocalService<S, D>, options?: Individual
       syncUpdateStatus(pendingStatus);
     }
   });
+
+  useRaceTrackerEffect(tracker, ({ loading, successful }) => syncUpdateStatus({ loading, successful }));
 
   return [newService, status];
 }
