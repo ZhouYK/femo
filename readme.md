@@ -813,6 +813,49 @@ const Content = () => {
 };
 ```
 
+> ⚠️ 在 React 17，以及使用 ReactDOM.render 的 React 18 中，不要用 suspense 加载组件外的 model。数据返回之前，如果挂起的组件重新渲染，或者它订阅的 model 有更新，页面会无限渲染、失去响应（[#103](https://github.com/ZhouYK/femo/issues/103)）。
+
+父子组件使用同一个 model 时，不需要其他更新，数据返回时就会触发：
+
+```js
+const model = glue(null);
+
+// ❌ Page 和 Content 使用同一个 model，Content 用 suspense 加载它
+const Content = () => {
+  const [data] = useModel(model, getData, [], { suspense: { key: 'content' } });
+  return <div>{data}</div>;
+};
+
+const Page = () => {
+  const [data] = useModel(model);
+  return (
+    <div>
+      {data}
+      <Suspense fallback="加载中">
+        <Content />
+      </Suspense>
+    </div>
+  );
+};
+```
+
+可以选择下面任意一种办法：
+
+- 升级到 React 18 及以上版本，并使用 createRoot 渲染，上面的写法可以正常工作
+- 不能升级时，不使用 suspense，用 loading 展示加载状态：
+
+```js
+// ✅
+const Content = () => {
+  const [data, , { loading }] = useModel(model, getData, []);
+  return loading ? '加载中' : <div>{data}</div>;
+};
+```
+
+使用 loading 时，同一个 model 只在一个组件中加载，其他组件用 useModel(model) 读取。如果多个组件同时加载同一个 model，先发起的组件会一直显示加载中。
+
+用 unstable_batchedUpdates 包住更新不能避免这个问题。
+
 #### onChange
 
 形如 (nextState, prevState) => void 
