@@ -48,6 +48,21 @@ const checkSuspenseCache = (type: SuspenseCache['type'], key: string, result: an
   throw new Error(`femo: 服务端渲染时使用 suspense.key（${key}），需要在 Suspense 外层添加 SuspenseProvider，每个请求渲染一个`);
 };
 
+const EXPIRE_DELAY = 1000;
+
+// 请求结束后，挂起的渲染会马上重试并用掉缓存。过一段时间还在，说明那次更新已经被放弃，需要清理，否则之后会一直使用旧的结果
+const expireSuspenseCache = (cache: SuspenseCache['promises'], key: string) => {
+  const promise = cache.get(key) as CustomerPromise;
+  if (promise.expiring) return;
+  promise.expiring = true;
+  const expire = () => {
+    setTimeout(() => {
+      if (cache.get(key) === promise) cache.delete(key);
+    }, EXPIRE_DELAY);
+  };
+  promise.then(expire, expire);
+};
+
 const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, service?: Service<T, D>, deps?: any[], options?: ServiceOptions): [LocalService<T, D>] => {
   const { suspenseKey, suspense, control, autoLoad, } = options || {};
   const susKey = suspenseKey || suspense?.key;
@@ -196,7 +211,12 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
       }
     depsRef.current = [...(deps || [])];
   } else if (susKey && cache.has(susKey)) {
-    cache.delete(susKey);
+    if (depsIsDifferent) {
+      // 依赖不同，说明缓存属于另一次还没有提交的渲染（比如 startTransition 中的更新）。直接删除会让它重试时重新请求，不断循环
+      expireSuspenseCache(cache, susKey);
+    } else {
+      cache.delete(susKey);
+    }
   }
 
   useEffect(() => {
