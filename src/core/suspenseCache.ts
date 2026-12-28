@@ -9,7 +9,7 @@ export type CustomerPromise<T = any> = {
   // 首次渲染使用过这份数据的 model，以及使用后 model 的值
   used?: { model: any; state: any; };
   // 因为 model 被其他更新改变而重新发起的请求
-  reloaded?: boolean;
+  reloads?: number;
 } & Promise<T>;
 
 export interface SuspenseCache {

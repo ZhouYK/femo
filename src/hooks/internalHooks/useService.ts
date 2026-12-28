@@ -54,9 +54,16 @@ export const suspenseExpireConfig = {
   failureDelay: 100,
   // 还有其他请求没有结束时，最多再等几次 delay
   waitLimit: 4,
+  // 延长保留时间的次数上限
+  maxExtend: 3,
+  // 多个组件加载同一个 model 时，最多重新请求几次
+  maxReload: 3,
 };
-// 达到上限被清理，又没有挂载的 key。再次请求时提高上限，避免都很慢的多个请求轮流被清理，一直不能同时完成
-const waitLimits = new Map<string, number>();
+// 还有其他请求没有结束就被清理的 key，以及需要延长保留时间的次数。挂载后，或者没有其他请求时删除。
+// 多个请求轮流被清理、重新请求时，逐次延长，避免一直不能同时完成
+const earlyRemovals = new Map<string, number>();
+// 组件外的 model 最近一次由哪个 key 的首次加载更新
+const lastLoads = new WeakMap<FemoModel<any>, { key: string; state: any; }>();
 
 const delayRun = (callback: () => void, time: number) => {
   const timer: any = setTimeout(callback, time);
@@ -77,23 +84,34 @@ const expireSuspenseCache = ({ promises, deps }: SuspenseCache, key: string) => 
     promises.delete(key);
     deps.delete(key);
   };
+  const hasPending = () => Array.from(promises.values()).some((p) => p.success === undefined);
+  const removals = Math.min(earlyRemovals.get(key) ?? 0, suspenseExpireConfig.maxExtend);
+  const removeEarly = () => {
+    if (promises.get(key) !== promise) return;
+    if (hasPending()) {
+      // 正在等待的请求也是被清理后重新发起的，说明它们在互相等待。只是别处有一个慢的请求时不用延长，否则在错误边界中重试会没有反应
+      const alternating = Array.from(promises).some(([k, p]) => p.success === undefined && earlyRemovals.has(k));
+      earlyRemovals.set(key, alternating ? removals + 1 : removals);
+    } else {
+      earlyRemovals.delete(key);
+    }
+    remove();
+  };
   const check = () => {
     if (promises.get(key) !== promise) return;
-    const limit = waitLimits.get(key) ?? suspenseExpireConfig.waitLimit;
-    const pending = Array.from(promises.values()).some((p) => p.success === undefined);
+    const pending = hasPending();
     // 还有其他请求没有结束时，React 可能正在等它们一起显示。刚结束时，也要留出重试的时间
-    if (pending ? waited < limit : waiting) {
+    if (pending ? waited < suspenseExpireConfig.waitLimit * (2 ** removals) : waiting) {
       waited += 1;
       waiting = pending;
       delayRun(check, suspenseExpireConfig.delay);
       return;
     }
-    if (pending) waitLimits.set(key, limit * 2);
-    remove();
+    removeEarly();
   };
   const start = () => {
     // 失败的结果只保留到 React 重试完，之后重新渲染（比如在错误边界中重试）需要重新请求
-    if (promise.success === false) delayRun(remove, suspenseExpireConfig.failureDelay);
+    if (promise.success === false) delayRun(removeEarly, suspenseExpireConfig.failureDelay * (4 ** removals));
     else delayRun(check, suspenseExpireConfig.delay);
   };
   promise.then(start, start);
@@ -147,7 +165,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
   const susPersist = suspense?.persist;
   let depsIsDifferent = false;
   let promise: CustomerPromise | undefined;
-  let reload = false;
+  let reloads = 0;
   // 没有开启 persist 时，只有首次渲染会使用缓存。挂载后不能再读取或者删除，它可能属于其他正在加载的组件
   const canUseCache = susPersist || !mountedRef.current;
   const isFirstLoad = suspenseCache.retain && !mountedRef.current;
@@ -161,17 +179,24 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
         // 如果是useIndividualModel或者在发生throw的组件中生成的model，会在初始Suspense完成后完全重新生成（发生Suspense组件的特性：会恢复到throw前状态，再次尝试执行）
         // 所以这里需要将最后的data静默更新到model中去
         const usedByModel = isFirstLoad && promise.used?.model === model;
-        const changed = usedByModel && !Object.is(promise.used?.state, model());
-        if (changed && firstRenderFlagRef.current && !promise.reloaded) {
-          // 首次渲染可能重试多次。等待期间，组件外的 model 被其他更新改变了（比如重置，或者加载了其他数据），不能确定缓存是否还有效，需要重新请求。
-          // 只重新请求一次，避免多个组件加载同一个 model 时不停地请求
-          cache.delete(susKey);
-          reload = true;
-        } else if (!usedByModel || changed) {
+        if (!usedByModel) {
           clonedModel.silent(promise.data);
           promise.used = { model, state: model() };
+          lastLoads.set(model, { key: susKey, state: model() });
+        } else if (firstRenderFlagRef.current && !Object.is(promise.used?.state, model())) {
+          // 首次渲染可能重试多次。等待期间，组件外的 model 被其他更新改变了（比如重置，或者加载了其他数据），不能确定缓存是否还有效，需要重新请求
+          const last = lastLoads.get(model);
+          if ((promise.reloads ?? 0) >= suspenseExpireConfig.maxReload && last && last.key !== susKey && Object.is(last.state, model())) {
+            // 多个组件加载同一个 model 时会互相改变，重新请求的次数需要有上限，否则会不停地请求
+            clonedModel.silent(promise.data);
+            promise.used = { model, state: model() };
+            lastLoads.set(model, { key: susKey, state: model() });
+          } else {
+            cache.delete(susKey);
+            reloads = (promise.reloads ?? 0) + 1;
+          }
         }
-        if (firstRenderFlagRef.current && !reload) {
+        if (firstRenderFlagRef.current && !reloads) {
           firstRenderFlagRef.current = false;
         }
       } else if (promise.success === false) {
@@ -205,12 +230,13 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
           const p: CustomerPromise = request.then((data) => {
             p.success = true;
             p.data = data;
+            lastLoads.set(model, { key: susKey, state: model() });
           }).catch((err) => {
             p.success = false;
             p.error = err;
             return Promise.reject(err);
           });
-          p.reloaded = reload;
+          p.reloads = reloads;
           cache.set(susKey, p);
           cacheDeps.set(susKey, deps);
           throw p
@@ -284,7 +310,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
 
   useEffect(() => {
     mountedRef.current = true;
-    waitLimits.delete(susKey as string);
+    earlyRemovals.delete(susKey as string);
     if (usedPromiseRef.current && cache.get(susKey as string) === usedPromiseRef.current) {
       cache.delete(susKey as string);
     }

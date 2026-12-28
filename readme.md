@@ -759,7 +759,7 @@ const App = () => (
 - <strong>只隔离 suspense 的缓存，不隔离组件外的 model</strong>，后者仍然会被所有请求共享，详见<a href="#ssr">服务端渲染</a>
 - 服务端没有使用 SuspenseProvider 时，使用 suspense.key 发起异步请求会报错。如果外层有 Suspense，服务端会输出 fallback，由浏览器重新加载
 - 不支持 React 17 的服务端渲染（React 17 的服务端渲染不支持 Suspense），也不会报错，请不要使用
-- 服务端存在全局的 window 时（比如使用了 jsdom 或者 polyfill），会被当成浏览器，不会隔离，也不会报错
+- 服务端存在全局的 window 时（比如使用了 jsdom 或者 polyfill），会被当成浏览器，不会隔离，也不会报错。如果同时有全局的 document，先后到达的请求也可能使用同一份缓存，不同用户的数据会串用，不要在这种环境中使用 suspense.key
 - 不能直接在 React Server Components 中渲染，需要放在标记了 'use client' 的文件中
 - Inject 自带 SuspenseProvider，使用 Inject 生成的 key 时不需要再添加
 - 在浏览器中不起作用，可以保留
@@ -787,6 +787,20 @@ useModel(null, () => getUser(id), [id], { suspense: { key: `user-${id}` } });
 - 不同的请求使用相同的 key 和依赖：同时加载时，会显示同一份数据
 - 只放到依赖中：同一个页面上有多个 key 相同、依赖不同的组件时，会不停地发起请求
 - 只放到 key 中：参数变化后不会重新请求
+
+请求失败时，需要在 service 中抛出错误。如果请求成功了，但是组件因为返回的数据报错，马上在错误边界中重试，可能仍然使用这份数据，不会重新请求：
+
+```js
+// ❌ 返回了 { code: 500 }，组件渲染时才报错
+const getUser = () => fetch('/user').then((res) => res.json());
+
+// ✅
+const getUser = async () => {
+  const res = await fetch('/user');
+  if (!res.ok) throw new Error('加载失败');
+  return res.json();
+};
+```
 
 在服务端渲染时使用，需要添加 <a href="#SuspenseProvider">SuspenseProvider</a>。
 
