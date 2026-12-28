@@ -779,6 +779,40 @@ useModel(null, () => getUser(id), [id], { suspense: { key: `user-${id}` } });
 
 在服务端渲染时使用，需要添加 <a href="#SuspenseProvider">SuspenseProvider</a>。
 
+> ⚠️ 不要在会挂起的组件中用 useSubscribe 监听组件外的 model。组件挂起时，这次渲染会被丢弃，但它的订阅会残留，导致回调重复执行，组件卸载后也不会停止（[#75](https://github.com/ZhouYK/femo/issues/75)）。
+
+```js
+const model = glue(0);
+
+// ❌ Content 会挂起，model 更新一次，report 会执行多次
+const Content = () => {
+  useSubscribe([model], (value) => report(value));
+  const [data] = useModel(null, getData, [], { suspense: { key: 'content' } });
+  return <div>{data}</div>;
+};
+```
+
+可以选择下面任意一种写法：
+
+```js
+// ✅ 把 useSubscribe 移到 Suspense 外面、不会挂起的父组件，Content 中不再调用
+const Page = () => {
+  useSubscribe([model], (value) => report(value));
+  return (
+    <Suspense fallback="加载中">
+      <Content />
+    </Suspense>
+  );
+};
+
+// ✅ 不使用 suspense，用 loading 展示加载状态
+const Content = () => {
+  useSubscribe([model], (value) => report(value));
+  const [data, , { loading }] = useModel(null, getData, []);
+  return loading ? '加载中' : <div>{data}</div>;
+};
+```
+
 #### onChange
 
 形如 (nextState, prevState) => void 
