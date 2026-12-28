@@ -48,29 +48,53 @@ const checkSuspenseCache = (type: SuspenseCache['type'], key: string, result: an
   throw new Error(`femo: 服务端渲染时使用 suspense.key（${key}），需要在 Suspense 外层添加 SuspenseProvider，每个请求渲染一个`);
 };
 
-const EXPIRE_DELAY = 1000;
+export const suspenseExpireConfig = {
+  delay: 1000,
+  // 需要比 React 重试渲染的时间长，比用户点击重试的时间短
+  failureDelay: 100,
+  // 还有其他请求没有结束时，最多再等几次 delay
+  waitLimit: 4,
+};
+// 达到上限被清理，又没有挂载的 key。再次请求时提高上限，避免都很慢的多个请求轮流被清理，一直不能同时完成
+const waitLimits = new Map<string, number>();
 
-const ignore = () => undefined;
+const delayRun = (callback: () => void, time: number) => {
+  const timer: any = setTimeout(callback, time);
+  // 不阻止进程退出
+  timer?.unref?.();
+};
 
 // 缓存属于还没有提交的渲染时，不能马上删除，否则 React 重试时又要重新请求。
 // 但是那次渲染可能会被放弃，所以一段时间后还在就要清理，避免之后一直使用旧的结果。
-// 到时间后还有其他请求没有结束时，React 可能正在等它们一起显示，等它们结束后再清理
-const expireSuspenseCache = (cache: SuspenseCache['promises'], key: string) => {
-  const promise = cache.get(key) as CustomerPromise;
+const expireSuspenseCache = ({ promises, deps }: SuspenseCache, key: string) => {
+  const promise = promises.get(key) as CustomerPromise;
   if (promise.expiring) return;
   promise.expiring = true;
-  const start = () => { setTimeout(expire, EXPIRE_DELAY); };
-  const expire = () => {
-    if (cache.get(key) !== promise) return;
-    const pending: Promise<any>[] = [];
-    cache.forEach((p) => {
-      if (p.success === undefined) pending.push(p.catch(ignore));
-    });
-    if (pending.length) {
-      Promise.all(pending).then(start);
-    } else {
-      cache.delete(key);
+  let waited = 0;
+  let waiting = false;
+  const remove = () => {
+    if (promises.get(key) !== promise) return;
+    promises.delete(key);
+    deps.delete(key);
+  };
+  const check = () => {
+    if (promises.get(key) !== promise) return;
+    const limit = waitLimits.get(key) ?? suspenseExpireConfig.waitLimit;
+    const pending = Array.from(promises.values()).some((p) => p.success === undefined);
+    // 还有其他请求没有结束时，React 可能正在等它们一起显示。刚结束时，也要留出重试的时间
+    if (pending ? waited < limit : waiting) {
+      waited += 1;
+      waiting = pending;
+      delayRun(check, suspenseExpireConfig.delay);
+      return;
     }
+    if (pending) waitLimits.set(key, limit * 2);
+    remove();
+  };
+  const start = () => {
+    // 失败的结果只保留到 React 重试完，之后重新渲染（比如在错误边界中重试）需要重新请求
+    if (promise.success === false) delayRun(remove, suspenseExpireConfig.failureDelay);
+    else delayRun(check, suspenseExpireConfig.delay);
   };
   promise.then(start, start);
 };
@@ -78,7 +102,8 @@ const expireSuspenseCache = (cache: SuspenseCache['promises'], key: string) => {
 const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, service?: Service<T, D>, deps?: any[], options?: ServiceOptions): [LocalService<T, D>] => {
   const { suspenseKey, suspense, control, autoLoad, } = options || {};
   const susKey = suspenseKey || suspense?.key;
-  const { type: cacheType, promises: cache, deps: cacheDeps } = useSuspenseCache();
+  const suspenseCache = useSuspenseCache();
+  const { type: cacheType, promises: cache, deps: cacheDeps } = suspenseCache;
   const depsRef = useRef<any[] | undefined>(deps);
   const serviceRef = useRef(service);
   serviceRef.current = service;
@@ -121,9 +146,13 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
 
   const susPersist = suspense?.persist;
   let depsIsDifferent = false;
-  let promise;
+  let promise: CustomerPromise | undefined;
+  let reload = false;
+  // 没有开启 persist 时，只有首次渲染会使用缓存。挂载后不能再读取或者删除，它可能属于其他正在加载的组件
+  const canUseCache = susPersist || !mountedRef.current;
+  const isFirstLoad = suspenseCache.retain && !mountedRef.current;
 
-  if (susKey && cache.has(susKey)) {
+  if (susKey && canUseCache && cache.has(susKey)) {
     promise = cache.get(susKey) as CustomerPromise;
     const dps = cacheDeps.get(susKey);
     depsIsDifferent = depsDifferent(dps, deps);
@@ -131,12 +160,18 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
       if (promise.success) {
         // 如果是useIndividualModel或者在发生throw的组件中生成的model，会在初始Suspense完成后完全重新生成（发生Suspense组件的特性：会恢复到throw前状态，再次尝试执行）
         // 所以这里需要将最后的data静默更新到model中去
-        // 首次渲染可能重试多次。组件外的 model 只需要更新一次，否则会覆盖等待期间的其他更新
-        if (cacheType === 'scoped' || promise.appliedModel !== model) {
-          promise.appliedModel = model;
+        const usedByModel = isFirstLoad && promise.used?.model === model;
+        const changed = usedByModel && !Object.is(promise.used?.state, model());
+        if (changed && firstRenderFlagRef.current && !promise.reloaded) {
+          // 首次渲染可能重试多次。等待期间，组件外的 model 被其他更新改变了（比如重置，或者加载了其他数据），不能确定缓存是否还有效，需要重新请求。
+          // 只重新请求一次，避免多个组件加载同一个 model 时不停地请求
+          cache.delete(susKey);
+          reload = true;
+        } else if (!usedByModel || changed) {
           clonedModel.silent(promise.data);
+          promise.used = { model, state: model() };
         }
-        if (firstRenderFlagRef.current) {
+        if (firstRenderFlagRef.current && !reload) {
           firstRenderFlagRef.current = false;
         }
       } else if (promise.success === false) {
@@ -175,6 +210,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
             p.error = err;
             return Promise.reject(err);
           });
+          p.reloaded = reload;
           cache.set(susKey, p);
           cacheDeps.set(susKey, deps);
           throw p
@@ -184,7 +220,11 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
       } else if (depsIsDifferent) {
         // 首次渲染出现了suspense状态下依赖变更的情况，这时会跳过上面的throw逻辑，重新执行一遍首次的请求逻辑
         // 当发现这次请求不是异步更新时，为了避免首次数据出现重置的情况（重置是发生suspense组件的特性），需要将上一次的promise throw出去以保证首次渲染时有数据
-        if (promise?.success) {
+        if (isFirstLoad && promise?.used) {
+          // 上一次的数据已经在被丢弃的渲染中使用过了，现在需要使用新的数据
+          cache.delete(susKey as string);
+          clonedModel.race(result);
+        } else if (promise?.success) {
           clonedModel.silent(promise.data);
         } else if (promise?.success === undefined ) {
           throw promise;
@@ -229,14 +269,14 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
         }
       }
     depsRef.current = [...(deps || [])];
-  } else if (susKey && cache.has(susKey)) {
+  } else if (susKey && canUseCache && cache.has(susKey)) {
     if (depsIsDifferent) {
       // 依赖不同，说明缓存属于另一次还没有提交的渲染（比如 startTransition 中的更新）。直接删除会让它重试时重新请求，不断循环
-      expireSuspenseCache(cache, susKey);
-    } else if (!mountedRef.current && cacheType === 'shared') {
+      expireSuspenseCache(suspenseCache, susKey);
+    } else if (isFirstLoad) {
       // 首次渲染不一定会提交：同一个 Suspense 中还有其他组件在等待时，这次渲染会被丢弃，组件的状态也不会保留。等挂载后再删除
       usedPromiseRef.current = cache.get(susKey);
-      expireSuspenseCache(cache, susKey);
+      expireSuspenseCache(suspenseCache, susKey);
     } else {
       cache.delete(susKey);
     }
@@ -244,6 +284,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
 
   useEffect(() => {
     mountedRef.current = true;
+    waitLimits.delete(susKey as string);
     if (usedPromiseRef.current && cache.get(susKey as string) === usedPromiseRef.current) {
       cache.delete(susKey as string);
     }
