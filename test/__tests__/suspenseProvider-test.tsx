@@ -88,7 +88,11 @@ describe('suspense in browser', () => {
     expect(container.textContent).toContain('2;');
     // 加载过程中离开
     render(page('b', 3));
-    await later(null, 2);
+    // 等请求发出后再离开。固定等待几毫秒不可靠：机器慢时 React 可能还没有开始渲染
+    for (let i = 0; i < 500 && service.mock.calls.length < 3; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await later(null, 1);
+    }
     render(page('c', 4, 5));
     await waitForReveal();
     expect(container.textContent).toBe('4;5;');
