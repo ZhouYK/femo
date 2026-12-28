@@ -404,6 +404,16 @@ someModel.race(fetchRemote()).catch((err) => {
 
 所以同一个节点如果需要竞争保护，所有更新都应该使用 race。
 
+多个组件通过 useModel 更新同一个节点时，先发起的更新会被后发起的取代。被取代的组件状态如下：
+
+| 取代它的更新 | 被取代的组件的状态 |
+| :---- | :---- |
+| 其他组件的异步更新 | 保持 loading，直到取代它的更新结束。成功时 successful 为 true；失败时 successful 为 false，不带 error，错误只出现在发起更新的组件中 |
+| 其他组件的同步更新 | 立即结束 loading，successful 为 false |
+| 组件外直接调用的 model.race | 自己的更新结束时结束 loading，successful 为 false |
+
+取代它的组件被卸载时，仍然会等到更新结束。useLocalService 的 bubble 为 false 时，localService 发起的更新不影响 useModel 的状态，和直接调用 model.race 相同。
+
 ### <span id="reset">reset</span>
 > 将节点数据恢复成初始值
 
@@ -852,7 +862,7 @@ const Content = () => {
 };
 ```
 
-使用 loading 时，同一个 model 只在一个组件中加载，其他组件用 useModel(model) 读取。如果多个组件同时加载同一个 model，先发起的组件会一直显示加载中。
+使用 loading 时，建议同一个 model 只在一个组件中加载，其他组件用 useModel(model) 读取。在 3.4.0 及之前的版本中，如果多个组件同时加载同一个 model，先发起的组件会一直显示加载中。
 
 用 unstable_batchedUpdates 包住更新不能可靠地避免这个问题。
 

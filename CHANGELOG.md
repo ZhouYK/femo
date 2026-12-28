@@ -1,5 +1,9 @@
 # 更新日志
 
+## 未发布
+
+- 修复多个组件加载同一个 model 时，先发起的组件一直处于 loading 的问题。现在会等到取代它的更新结束（[#108](https://github.com/ZhouYK/femo/issues/108)）
+
 ## 3.4.0
 
 新增 `SuspenseProvider`，修复服务端渲染串用数据的问题。只在浏览器中渲染的项目可以直接升级。
