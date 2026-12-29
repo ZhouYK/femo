@@ -804,7 +804,9 @@ const getUser = async () => {
 
 在服务端渲染时使用，需要添加 <a href="#SuspenseProvider">SuspenseProvider</a>。
 
-> ⚠️ 不要在会挂起的组件中用 useSubscribe 监听组件外的 model。组件挂起时，这次渲染会被丢弃，但它的订阅会残留，导致回调重复执行，组件卸载后也不会停止（[#75](https://github.com/ZhouYK/femo/issues/75)）。
+> ⚠️ useSubscribe 已废弃，将在 4.0 移除。它在渲染时订阅，组件挂起时这次渲染会被丢弃，但订阅会残留，导致回调重复执行，组件卸载后也不会停止（[#75](https://github.com/ZhouYK/femo/issues/75)）。
+
+需要在组件中监听 model 时，在 useEffect 中使用 <a href="#subscribe">subscribe</a>：
 
 ```js
 const model = glue(0);
@@ -815,28 +817,20 @@ const Content = () => {
   const [data] = useModel(null, getData, [], { suspense: { key: 'content' } });
   return <div>{data}</div>;
 };
-```
 
-可以选择下面任意一种写法：
-
-```js
-// ✅ 把 useSubscribe 移到 Suspense 外面、不会挂起的父组件，Content 中不再调用
-const Page = () => {
-  useSubscribe([model], (value) => report(value));
-  return (
-    <Suspense fallback="加载中">
-      <Content />
-    </Suspense>
-  );
-};
-
-// ✅ 不使用 suspense，用 loading 展示加载状态
+// ✅ 组件挂载后才订阅，卸载时取消订阅
 const Content = () => {
-  useSubscribe([model], (value) => report(value));
-  const [data, , { loading }] = useModel(null, getData, []);
-  return loading ? '加载中' : <div>{data}</div>;
+  useEffect(() => subscribe([model], (value) => report(value)), []);
+  const [data] = useModel(null, getData, [], { suspense: { key: 'content' } });
+  return <div>{data}</div>;
 };
 ```
+
+和 useSubscribe 不同的地方：
+
+- 渲染之后、挂载之前的更新不会通知。默认会在挂载时用最新的值执行一次回调，不需要时将第三个参数设为 false
+- 回调中用到 props 或 state 时，需要放到 useEffect 的依赖中，否则拿到的是旧值。依赖变化时会重新订阅，默认也会再执行一次回调
+- 服务端渲染时不会执行回调
 
 > ⚠️ 在 React 17，以及使用 ReactDOM.render 的 React 18 中，不要在使用组件外 model 的组件中使用 suspense。数据返回之前，如果挂起的组件重新渲染，或者它订阅的 model 有更新，页面可能会无限渲染、失去响应（[#103](https://github.com/ZhouYK/femo/issues/103)）。
 

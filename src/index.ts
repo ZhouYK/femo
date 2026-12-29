@@ -18,6 +18,9 @@ export { default as useBatchDerivedStateToModel } from './hooks/rareHooks/useBat
 export { default as useBatchDerivedModel } from './hooks/useBatchDerivedModel';
 export { default as useDerivedState } from './hooks/useDerivedState';
 export { default as useDerivedStateWithModel } from './hooks/rareHooks/useDerivedStateWithModel';
+/**
+ * @deprecated 请在 useEffect 中使用 subscribe 代替：useEffect(() => subscribe([model], callback), [])
+ */
 export { default as useSubscribe } from './hooks/rareHooks/useSubscribe';
 export { default as useException } from './hooks/rareHooks/useException';
 export { default as useLocalService } from './hooks/useLocalService';
