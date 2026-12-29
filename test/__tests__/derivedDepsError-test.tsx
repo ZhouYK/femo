@@ -673,6 +673,26 @@ describe.each(switches)('切换失败期间更新 model：%s', (name, change) =>
     expect(text()).toBe('离职');
     expect(own()).toBe('离职');
   });
+
+  test('期间 model 被改过又改回原值，不会取代之后发起的异步更新', async () => {
+    const { own, setId, finish, text } = renderSame();
+    await wait(30);
+    setId('b');
+    await wait(50);
+    own(null);
+    await wait(50);
+    own('在职');
+    await wait(50);
+    let done: (value: string) => void = () => undefined;
+    own.race(() => new Promise<string>((r) => { done = r; }));
+    finish();
+    await wait(400);
+    expect(text()).toBe('在职');
+    done('离职');
+    await wait(50);
+    expect(text()).toBe('离职');
+    expect(own()).toBe('离职');
+  });
 });
 
 // React 会重新执行 effect，而子组件使用 React.memo，不会再次渲染
@@ -837,3 +857,48 @@ if (reactMajor >= 18) {
     expect(owns.a()).toBe('typed');
   });
 }
+
+// 切换到 b 已经计算成功，但是还没有提交：兄弟组件仍然挂起，或者 React 19 推迟显示刚加载完的内容
+test.each([['兄弟组件仍然挂起', true], ['刚加载完', false]])('%s时放弃切换，子组件使用 React.memo，页面和 model 一致', async (_when, siblingPending) => {
+  const never = new Promise<void>(() => undefined);
+  const models: Record<string, any> = { a: glue('a0'), b: glue('b0') };
+  let derived: any;
+  let setId: (id: string) => void = () => undefined;
+  let resolve: () => void = () => undefined;
+  let ready = false;
+  const promise = new Promise<void>((r) => { resolve = r; });
+  const Sibling = ({ id }: { id: string }) => {
+    if (siblingPending && id === 'b') throw never;
+    return null;
+  };
+  const User = React.memo(({ id }: { id: string }) => {
+    const [value, model] = useDerivedState(() => {
+      if (id === 'b' && !ready) throw promise;
+      return models[id]();
+    }, [models[id]]);
+    derived = model;
+    return <i>{value}</i>;
+  });
+  const App = () => {
+    const [id, set] = useState('a');
+    setId = set;
+    return <React.Suspense fallback="加载中"><User id={id} /><Sibling id={id} /></React.Suspense>;
+  };
+  const { container } = render(<App />);
+  const values = () => [container.querySelector('i')?.textContent, derived()];
+  await wait(30);
+  act(() => setId('b'));
+  await wait(50);
+  ready = true;
+  resolve();
+  await wait(50);
+  act(() => setId('a'));
+  await wait(500);
+  expect(values()).toEqual(['a0', 'a0']);
+  derived('edited');
+  await wait(50);
+  expect(values()).toEqual(['edited', 'edited']);
+  models.a('a1');
+  await wait(50);
+  expect(values()).toEqual(['a1', 'a1']);
+});

@@ -156,7 +156,10 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   // 用 layout effect，因为切换依赖时，经常会在 useEffect 中清空之前的 model，需要在这之前解除。
   // 每次提交都检查，不传依赖：渲染后 React 可能因为状态没有变化而不提交，之后的渲染会认为依赖没有变化，不再执行
   const committedDeps = cachedDeps.current;
+  // 最近一次提交时的依赖
+  const committedDepsRef = useRef(committedDeps);
   useCommitEffect(() => {
+    committedDepsRef.current = committedDeps;
     // 之后还有过没有提交的渲染，依赖已经不同。Suspense 重新显示内容时，会再次执行之前的 effect，
     // 此时不能解除，否则之后的渲染会认为依赖没有变化，不再监听
     if (cachedDeps.current !== committedDeps) return;
@@ -167,10 +170,10 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     });
   });
 
-  // Suspense 重新显示内容时会执行（React 18、19）。此时仍然是切换失败的状态，说明放弃了切换，
-  // 而子组件使用了 React.memo，没有再次渲染，需要触发渲染来重新计算
+  // Suspense 重新显示内容时会执行（React 18、19）。此时仍然是切换失败的状态，或者已经计算成功但是没有提交，
+  // 说明放弃了切换，而子组件使用了 React.memo，没有再次渲染，需要触发渲染来重新计算
   useCommitEffect(() => {
-    if (failedRef.current) refresh({});
+    if (failedRef.current || cachedDeps.current !== committedDepsRef.current) refresh({});
   }, []);
 
   // 需要放在下面更新 model 的 effect 之前，先补上期间的变更，避免用旧的值覆盖 model
@@ -230,10 +233,12 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     // 还没有恢复。StrictMode、Activity 会重新执行 effect
     if (failedRef.current || !changedRef.current) return;
     changedRef.current = false;
-    if (keepSilentRef.current) return;
-    // 重新计算的结果和上一次提交的相同，上面的 effect 不会执行，而 model 期间被更新过，需要写入，保持和页面一致
+    // 重新计算的结果和上一次提交的相同，上面的 effect 不会执行，而 model 期间被更新过，需要写入，保持和页面一致。
+    // 已经一致时不写入，避免取代 model 正在进行的异步更新
+    const currentModel = modelRef.current as FemoModel<S>;
+    if (keepSilentRef.current || Object.is(currentModel(), noticeChangeRef.current)) return;
     runtimeVar.runtimeFromDerived = true;
-    (modelRef.current as FemoModel<S>).race(noticeChangeRef.current, defaultReducer, subscribeCallback);
+    currentModel.race(noticeChangeRef.current, defaultReducer, subscribeCallback);
     runtimeVar.runtimeFromDerived = false;
   });
 
