@@ -4,7 +4,7 @@ import runtimeVar from '../../core/runtimeVar';
 import { isServer } from '../../core/serverRelease';
 import subscribe from '../../core/subscribe';
 import { Callback, FemoModel } from '../../../index';
-import {isArray, isModel} from '../../tools';
+import { depsDifferent, isArray, isModel } from '../../tools';
 import useReattach from '../internalHooks/useReattach';
 import useServerRelease from '../internalHooks/useServerRelease';
 
@@ -27,6 +27,15 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   const keepSilentRef = useRef(keepSilent);
   keepSilentRef.current = keepSilent;
 
+  // 切换依赖时 callback 抛错（或者抛出 promise），之后还没有成功渲染过
+  const failedRef = useRef(false);
+  // 切换依赖失败期间，依赖更新后计算的结果还没有写入 model（要等页面提交后才写入）
+  const pendingRef = useRef(false);
+  // 最近一次提交时页面显示的数据
+  const committedRef = useRef<S>(noticeChangeRef.current);
+  // 切换依赖失败时，数据和页面显示的不同（期间 model 被更新过），恢复后需要写入 model
+  const changedRef = useRef(false);
+
   const [, refresh] = useState({});
   const subscribeCallback = useCallback<Callback>((s) => {
     noticeChangeRef.current = s;
@@ -44,6 +53,12 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     unsubCallbackRef.current?.();
     unsubCallbackRef.current = subscribe([model], subscribeCallback, false, true);
     release(unsubCallbackRef.current);
+  }
+  // noticeChangeRef 是之前的 model 的数据，不能用来计算新的 model
+  const modelChanged = modelRef.current !== model;
+  if (modelChanged) {
+    pendingRef.current = false;
+    changedRef.current = false;
   }
   modelRef.current = model;
 
@@ -70,7 +85,10 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   };
 
   const callWhenChange = (silent = true) => {
-    updateState(callback((modelRef.current as FemoModel<S>)()), silent);
+    // 结果还没有写入 model 时，从上一次的结果开始计算，避免累积的数据丢失更新
+    const s = callback(pendingRef.current ? noticeChangeRef.current : (modelRef.current as FemoModel<S>)());
+    if (failedRef.current && !silent && !keepSilentRef.current) pendingRef.current = true;
+    updateState(s, silent);
     // cleanup 之后的渲染也可能触发计算，需要更新记录的值，避免 effect 重新执行时重复计算
     if (detachedRef.current) {
       detachedDataRef.current = {
@@ -119,19 +137,18 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     };
   });
 
-  if (deps.length !== cachedDeps.current.length) {
+  // 切换依赖失败后，下一次渲染一定重新计算：可能是重试，也可能是放弃了切换
+  if (failedRef.current || depsDifferent(cachedDeps.current, deps)) {
     cachedDeps.current = deps;
-    callWhenChange();
-    analyzeDeps(deps);
-  } else {
-    for (let i = 0; i < deps.length; i += 1) {
-      if (!Object.is(deps[i], cachedDeps.current[i])) {
-        cachedDeps.current = deps;
-        callWhenChange();
-        analyzeDeps(deps);
-        break;
-      }
+    failedRef.current = true;
+    const notice = noticeChangeRef.current;
+    try {
+      callWhenChange();
+      failedRef.current = false;
+    } finally {
+      if (failedRef.current && !modelChanged && !Object.is(notice, committedRef.current)) changedRef.current = true;
     }
+    analyzeDeps(deps);
   }
 
   // 解除已经移除的依赖的监听。
@@ -139,7 +156,10 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   // 用 layout effect，因为切换依赖时，经常会在 useEffect 中清空之前的 model，需要在这之前解除。
   // 每次提交都检查，不传依赖：渲染后 React 可能因为状态没有变化而不提交，之后的渲染会认为依赖没有变化，不再执行
   const committedDeps = cachedDeps.current;
+  // 最近一次提交时的依赖
+  const committedDepsRef = useRef(committedDeps);
   useCommitEffect(() => {
+    committedDepsRef.current = committedDeps;
     // 之后还有过没有提交的渲染，依赖已经不同。Suspense 重新显示内容时，会再次执行之前的 effect，
     // 此时不能解除，否则之后的渲染会认为依赖没有变化，不再监听
     if (cachedDeps.current !== committedDeps) return;
@@ -149,6 +169,12 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
       map.delete(d);
     });
   });
+
+  // Suspense 重新显示内容时会执行（React 18、19）。此时仍然是切换失败的状态，或者已经计算成功但是没有提交，
+  // 说明放弃了切换，而子组件使用了 React.memo，没有再次渲染，需要触发渲染来重新计算
+  useCommitEffect(() => {
+    if (failedRef.current || cachedDeps.current !== committedDepsRef.current) refresh({});
+  }, []);
 
   // 需要放在下面更新 model 的 effect 之前，先补上期间的变更，避免用旧的值覆盖 model
   useReattach(detachedRef, () => {
@@ -170,6 +196,12 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     if (!Object.is(s, state)) {
       subscribeCallback(s);
     }
+    // 切换依赖失败后，记录的依赖和页面使用的可能不同，上面只恢复了前者的监听。
+    // 子组件使用 React.memo 时不会再次渲染，需要触发渲染来重新计算和监听
+    if (failedRef.current) {
+      refresh({});
+      return;
+    }
     // 依赖在期间有变更，则重新计算
     if (Array.from(map.keys()).some((d) => !Object.is(d(), depStates.get(d)))) {
       callWhenChange(false);
@@ -179,6 +211,7 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   // 通知其他监听了 model 的地方
   // 因为很可能有副作用，所以放 useEffect
   useEffect(() => {
+    if (!failedRef.current) changedRef.current = false;
     if (keepSilentRef.current) return;
     // noticeChangeRef.current 的变化来源
     // 1. 依赖变更
@@ -191,6 +224,23 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     (modelRef.current as FemoModel<S>).race(noticeChangeRef.current, defaultReducer, subscribeCallback);
     runtimeVar.runtimeFromDerived = false;
   }, [noticeChangeRef.current]);
+
+  // 需要放在上面更新 model 的 effect 之后
+  const notice = noticeChangeRef.current;
+  useEffect(() => {
+    committedRef.current = notice;
+    pendingRef.current = false;
+    // 还没有恢复。StrictMode、Activity 会重新执行 effect
+    if (failedRef.current || !changedRef.current) return;
+    changedRef.current = false;
+    // 重新计算的结果和上一次提交的相同，上面的 effect 不会执行，而 model 期间被更新过，需要写入，保持和页面一致。
+    // 已经一致时不写入，避免取代 model 正在进行的异步更新
+    const currentModel = modelRef.current as FemoModel<S>;
+    if (keepSilentRef.current || Object.is(currentModel(), noticeChangeRef.current)) return;
+    runtimeVar.runtimeFromDerived = true;
+    currentModel.race(noticeChangeRef.current, defaultReducer, subscribeCallback);
+    runtimeVar.runtimeFromDerived = false;
+  });
 
   return [keepSilentRef.current ? modelRef.current() : noticeChangeRef.current]
 }

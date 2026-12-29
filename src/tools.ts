@@ -72,3 +72,14 @@ export const mergeCurToPre = <T extends Record<string, any>>(arr: T[]) => {
 export const isDevelopment = () => {
   return process.env.NODE_ENV === 'development';
 }
+
+export const depsDifferent = (source: any[] = [], target: any[] = []) => {
+  if ((source ?? []).length !== (target ?? []).length) return true;
+  const l = source?.length ?? 0;
+  for (let i = 0; i < l; i += 1) {
+    if (!Object.is(source[i], target[i])) {
+      return true;
+    }
+  }
+  return false;
+}
