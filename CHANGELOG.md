@@ -12,6 +12,7 @@
 
   ⚠️ 服务端同时有全局的 `window` 和 `document` 时（比如使用了 jsdom），会被当成浏览器，先后到达的请求也可能使用同一份缓存，请不要在这种环境中使用 `suspense.key` 加载用户的数据
 - 修复使用组件外的 model 和 `suspense.key` 时，在 `startTransition` 中更换组件的 `key` 重新加载，会不停地发起请求的问题
+- 废弃 `useSubscribe`，将在 4.0 移除，目前仍然可以使用。它和 `Suspense` 一起使用时回调会重复执行（[#75](https://github.com/ZhouYK/femo/issues/75)），请改为在 `useEffect` 中使用 `subscribe`：`useEffect(() => subscribe([model], callback), [])`
 
 ## 3.4.0
 
