@@ -1,8 +1,15 @@
 # 更新日志
 
-## 未发布
+## 3.4.1
+
+主要修复 `suspense.key` 不停地发起请求的问题，公开的 API 没有变化。使用 `suspense.key` 的项目升级前，请先看下面的 ⚠️。
+
+### 加载状态
 
 - 修复多个组件加载同一个 model 时，先发起的组件一直处于 loading 的问题。现在会等到取代它的更新结束（[#108](https://github.com/ZhouYK/femo/issues/108)）
+
+### Suspense
+
 - 修复使用 `suspense.persist` 且 `key` 不变时，在 `startTransition` 或 `useDeferredValue` 中改变依赖会不停地发起请求的问题（[#112](https://github.com/ZhouYK/femo/issues/112)）
 - 修复同一个 `Suspense` 中有多个组件使用 `suspense.key` 时，首次加载可能一直不显示，并不停地发起请求的问题。React 18 开发模式的 `StrictMode` 中，只有一个组件时也会这样（[#114](https://github.com/ZhouYK/femo/issues/114)）
 
@@ -10,11 +17,20 @@
 
   ⚠️ 首次加载失败，并且组件因为没有数据而报错时，React 重试不再自动重新请求，会由错误边界处理。在错误边界中重试会重新请求。但是如果请求成功了，组件因为返回的数据报错（比如返回 `{ code: 500 }`），清理之前重试仍会使用这份数据。需要重试的情况，请在 service 中抛出错误
 
-  ⚠️ 多个错误边界中的组件都加载失败、反复重试时，有时点击重试不会重新请求，过几秒才恢复（[#120](https://github.com/ZhouYK/femo/issues/120)）。需要每次都重新请求时，请在重试时更换 `suspense.key`，写法见 [README](https://github.com/ZhouYK/femo#options)
-
   ⚠️ 服务端同时有全局的 `window` 和 `document` 时（比如使用了 jsdom），会被当成浏览器，先后到达的请求也可能使用同一份缓存，请不要在这种环境中使用 `suspense.key` 加载用户的数据
 - 修复使用组件外的 model 和 `suspense.key` 时，在 `startTransition` 中更换组件的 `key` 重新加载，会不停地发起请求的问题
+
+### 废弃
+
 - 废弃 `useSubscribe`，将在 4.0 移除，目前仍然可以使用。它和 `Suspense` 一起使用时回调会重复执行（[#75](https://github.com/ZhouYK/femo/issues/75)），请改为在 `useEffect` 中使用 `subscribe`：`useEffect(() => subscribe([model], callback), [])`
+
+### 已知问题
+
+- 多个错误边界中的组件都加载失败、反复重试时，有时点击重试不会重新请求，过几秒才恢复（[#120](https://github.com/ZhouYK/femo/issues/120)）。3.4.0 在 React 17 中每次都会重新请求，在 React 18/19 中则可能一直加载。需要每次都重新请求时，请在重试时更换 `suspense.key`，写法见 [README](https://github.com/ZhouYK/femo#options)
+- 渲染时修改组件外的 model，并且同一个 `Suspense` 中有多个组件用 `suspense.key` 加载时，仍然会一直不显示，并不停地发起请求（[#116](https://github.com/ZhouYK/femo/issues/116)）
+- 在 React 17，以及使用 `ReactDOM.render` 的 React 18 中，用 `suspense` 加载组件外的 model 可能会无限渲染（[#103](https://github.com/ZhouYK/femo/issues/103)）。规避办法见 [README](https://github.com/ZhouYK/femo#options)
+- 更换传给 `useModel` 的 model 后，之前的请求结束时，会改变新 model 的加载状态和错误（[#110](https://github.com/ZhouYK/femo/issues/110)）。可以给组件加上随 model 变化的 `key`
+- 浏览器中被丢弃的渲染（比如 Suspense 挂起、渲染时抛错）会残留订阅（[#75](https://github.com/ZhouYK/femo/issues/75)）
 
 ## 3.4.0
 
