@@ -435,7 +435,7 @@ if (reactMajor >= 18) {
 }
 
 // 放弃切换：切换到 b 时挂起，再切换回 a
-describe.each(switches)('切换失败期间更新 model：%s', (_name, change) => {
+describe.each(switches)('切换失败期间更新 model：%s', (name, change) => {
   const never = new Promise<void>(() => undefined);
 
   const editHooks: [string, (callback: () => any, deps: any[]) => [any, any]][] = [
@@ -478,25 +478,39 @@ describe.each(switches)('切换失败期间更新 model：%s', (_name, change) =
     ['更换其他值', (models, id) => [models.a, id]],
   ];
   describe.each(editHooks)('%s', (_hook, useEdit) => {
-    test.each(depsList)('%s，放弃切换后保留对派生的 model 的更新，页面和 model 一致', async (_deps, getDeps) => {
-      const { models, setId, edit, values } = renderEdit(useEdit, getDeps);
-      await wait(30);
-      setId('b');
-      await wait(50);
-      edit('typed1');
-      await wait(50);
-      edit('typed2');
-      await wait(50);
-      setId('a');
-      await wait(400);
-      expect(values()).toEqual(['typed2', 'typed2']);
-      edit('typed3');
-      await wait(50);
-      expect(values()).toEqual(['typed3', 'typed3']);
-      models.a('a1');
-      await wait(50);
-      expect(values()).toEqual(['a1', 'a1']);
-    });
+    // transition 中页面没有离开过 a，不会写入 model
+    if (name !== 'transition') {
+      test.each(depsList)('%s，放弃切换后重新计算，页面和 model 一致', async (_deps, getDeps) => {
+        const { models, setId, edit, values } = renderEdit(useEdit, getDeps);
+        await wait(30);
+        setId('b');
+        await wait(50);
+        edit('typed1');
+        await wait(50);
+        edit('typed2');
+        await wait(50);
+        setId('a');
+        await wait(400);
+        expect(values()).toEqual(['a0', 'a0']);
+        edit('typed3');
+        await wait(50);
+        expect(values()).toEqual(['typed3', 'typed3']);
+        models.a('a1');
+        await wait(50);
+        expect(values()).toEqual(['a1', 'a1']);
+      });
+
+      test.each(depsList)('%s，切换前清空派生的 model，放弃切换后不会一直是空的', async (_deps, getDeps) => {
+        const { setId, edit, values } = renderEdit(useEdit, getDeps);
+        await wait(30);
+        for (const id of ['b', 'a']) {
+          act(() => { edit(null as any); });
+          setId(id);
+          await wait(id === 'b' ? 50 : 400);
+        }
+        expect(values()).toEqual(['a0', 'a0']);
+      });
+    }
 
     test.each(depsList)('%s，期间依赖也更新了，放弃切换后显示依赖的新数据，页面和 model 一致', async (_deps, getDeps) => {
       const { models, setId, edit, values } = renderEdit(useEdit, getDeps);
@@ -540,17 +554,108 @@ describe.each(switches)('切换失败期间更新 model：%s', (_name, change) =
       text: () => container.querySelector('i')?.textContent,
     };
   };
-  test('期间清空了传入的 model，完成后的结果和之前相同时，页面和 model 一致', async () => {
-    const { own, setId, finish, text } = renderSame();
+  // transition 中不会写入 model，和之前的版本一致
+  if (name !== 'transition') {
+    test('期间清空了传入的 model，完成后的结果和之前相同时，页面和 model 一致', async () => {
+      const { own, setId, finish, text } = renderSame();
+      await wait(30);
+      setId('b');
+      await wait(50);
+      own(null);
+      await wait(50);
+      finish();
+      await wait(400);
+      expect(text()).toBe('在职');
+      expect(own()).toBe('在职');
+    });
+  }
+
+  test('传入的 model 使用返回新对象的 reducer 时，切换完成只通知一次', async () => {
+    const own = glue<any>((state: any, data: any) => ({ ...state, ...data }), {});
+    let setId: (id: number) => void = () => undefined;
+    let resolve: () => void = () => undefined;
+    let ready = false;
+    const promise = new Promise<void>((r) => { resolve = r; });
+    const User = ({ id }: { id: number }) => {
+      const [value] = useDerivedStateWithModel(own, () => {
+        if (id === 2 && !ready) throw promise;
+        return { id };
+      }, [id]);
+      return <i>{value.id}</i>;
+    };
+    const App = () => {
+      const [id, set] = useState(1);
+      setId = set;
+      return <React.Suspense fallback="加载中"><User id={id} /></React.Suspense>;
+    };
+    const { container } = render(<App />);
     await wait(30);
-    setId('b');
+    const listener = jest.fn();
+    own.onChange(listener);
+    change(() => setId(2));
     await wait(50);
-    own(null);
-    await wait(50);
-    finish();
+    ready = true;
+    resolve();
     await wait(400);
-    expect(text()).toBe('在职');
-    expect(own()).toBe('在职');
+    expect(container.querySelector('i')?.textContent).toBe('2');
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  test('期间依赖变化后又变回原值，放弃切换后显示正确的数据', async () => {
+    const models: Record<string, any> = { a: glue('a0'), b: glue('b0') };
+    const shared = glue('s0');
+    let setId: (id: string) => void = () => undefined;
+    const User = ({ id }: { id: string }) => (
+      <i>{useDerivedState(() => {
+        if (id === 'b') throw never;
+        return `${models[id]()}/${shared()}`;
+      }, [models[id], shared])[0]}</i>
+    );
+    const App = () => {
+      const [id, set] = useState('a');
+      setId = set;
+      return <React.Suspense fallback="加载中"><User id={id} /></React.Suspense>;
+    };
+    const { container } = render(<App />);
+    await wait(30);
+    change(() => setId('b'));
+    await wait(50);
+    models.a('a1');
+    shared('s1');
+    shared('s0');
+    models.a('a0');
+    await wait(50);
+    change(() => setId('a'));
+    await wait(400);
+    expect(container.querySelector('i')?.textContent).toBe('a0/s0');
+  });
+
+  test('同一个组件的两个派生 hook 共用 model 时，放弃切换后显示一致', async () => {
+    const own = glue<any>('');
+    const models: Record<string, any> = { a: glue('a0'), b: glue('b0') };
+    let setId: (id: string) => void = () => undefined;
+    const User = ({ id }: { id: string }) => {
+      const [first] = useDerivedStateWithModel(own, () => models[id](), [models[id]]);
+      const [second] = useDerivedStateWithModel(own, () => {
+        if (id === 'b') throw never;
+        return models[id]();
+      }, [models[id]]);
+      return <i>{`${first}|${second}`}</i>;
+    };
+    const App = () => {
+      const [id, set] = useState('a');
+      setId = set;
+      return <React.Suspense fallback="加载中"><User id={id} /></React.Suspense>;
+    };
+    const { container } = render(<App />);
+    await wait(30);
+    change(() => setId('b'));
+    await wait(50);
+    own('typed');
+    await wait(50);
+    change(() => setId('a'));
+    await wait(400);
+    expect(container.querySelector('i')?.textContent).toBe('a0|a0');
   });
 
   test('完成后的结果和 model 相同时，不会取代 model 正在进行的异步更新', async () => {
@@ -691,3 +796,44 @@ test.each(switches)('%s，同时更换传入的 model 和依赖并挂起，更�
   await wait(400);
   expect(owns.a()).toBe('typed');
 });
+
+if (reactMajor >= 18) {
+  test.each(switches)('%s，派生状态已经恢复，但是兄弟组件仍然挂起时，换回之前的 model，不会覆盖期间对它的更新', async (_name, change) => {
+    const never = new Promise<void>(() => undefined);
+    const owns: Record<string, any> = { a: glue(''), b: glue('') };
+    const models: Record<string, any> = { a: glue('a0'), b: glue('b0') };
+    let setId: (id: string) => void = () => undefined;
+    let resolve: () => void = () => undefined;
+    let ready = false;
+    const promise = new Promise<void>((r) => { resolve = r; });
+    const Sibling = ({ id }: { id: string }) => {
+      if (id === 'b') throw never;
+      return null;
+    };
+    const User = ({ id }: { id: string }) => (
+      <i>{useDerivedStateWithModel(owns[id], () => {
+        if (id === 'b' && !ready) throw promise;
+        return models[id]();
+      }, [models[id]])[0]}</i>
+    );
+    const App = () => {
+      const [id, set] = useState('a');
+      setId = set;
+      return <React.Suspense fallback="加载中"><User id={id} /><Sibling id={id} /></React.Suspense>;
+    };
+    render(<App />);
+    await wait(30);
+    change(() => setId('b'));
+    await wait(50);
+    owns.b('edited');
+    await wait(50);
+    ready = true;
+    resolve();
+    await wait(400);
+    owns.a('typed');
+    await wait(50);
+    change(() => setId('a'));
+    await wait(400);
+    expect(owns.a()).toBe('typed');
+  });
+}
