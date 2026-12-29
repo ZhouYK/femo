@@ -198,55 +198,37 @@ function glue(...args: any[]) {
           return isBoundByUM && (!callbackIds?.length || callbackIds.indexOf(caba.__id as number) === -1);
         }
 
-        const onUpdateListenTypeCallback: Callback[] = [];
-        const cbs = modelToCallbacksMap.get(fn) as Set<Callback>;
-        if (!(Object.is(data, glueState))) {
-          glueState = data;
-          cbs?.forEach((callback) => {
-            if (callback !== mutedCallback) {
-              if (callbackToModelsMap.has(callback)) {
-                if (isInvalidCallback(callback)) return;
-                if (isOnUpdateListenTypeCallback(callback)) {
-                  onUpdateListenTypeCallback.push(callback);
-                  return;
-                }
+        const changed = !Object.is(data, glueState);
+        if (changed) glueState = data;
+        const callbacks = modelToCallbacksMap.get(fn);
+        if (!callbacks?.size) return;
 
-                const mods = callbackToModelsMap.get(callback) as Set<FemoModel<any>>;
-                // mods里面不管有没有当前model都去执行callback
-                // 这里可能出现callback对应的mods中没有当前model，什么情况下会出现这种情况？
-                // 当同一个callback被绑定到不同的模型依赖数组上时，callback对应的模型依赖数组总以最后一个绑定的模型依赖数组为准。
-                /**
-                 * const callback = (dataArr, state) => {};
-                 * model_a.watch([model_b, model_c], callback);
-                 * model_d.watch([model_e, model_f], callback);
-                 * 当model_e变化时，callback会执行，注入callback的dataArr会是[model_e, model_f];
-                 * 当model_b变化时，callback也会执行，但此时注入callback的dataArr会是[model_e, model_f]。
-                 */
+        // 同步渲染可能重新订阅同一个 model。只通知本次更新开始时已存在的订阅。
+        const snapshot = Array.from(callbacks, (callback) => [callback, callback.__id] as const);
+        const isStillSubscribed = (callback: Callback, id: Callback['__id']) => (
+          callback.__id === id && modelToCallbacksMap.get(fn)?.has(callback)
+        );
+        const onUpdateCallbacks: typeof snapshot = [];
 
-                const values = Array.from(mods).reduce((pre, cur) => {
-                  return [...pre, cur()];
-                }, [] as any);
-                callback(...values);
-              }
-            }
-          });
-        }
-        // 如果有值，则表示上面已经处理过了，直接执行就好
-        if (onUpdateListenTypeCallback.length) {
-          onUpdateListenTypeCallback.forEach((callback) => {
-            callback(glueState);
-          })
-        } else {
-          // 如果没有，则要自己筛选
-          cbs?.forEach((callback) => {
-            if (callback !== mutedCallback) {
-              if (isOnUpdateListenTypeCallback(callback)) {
-                if (isInvalidCallback(callback)) return;
-                callback(glueState);
-              }
-            }
-          })
-        }
+        snapshot.forEach((entry) => {
+          const [callback, id] = entry;
+          if (callback === mutedCallback || !isStillSubscribed(callback, id) || isInvalidCallback(callback)) return;
+          if (isOnUpdateListenTypeCallback(callback)) {
+            onUpdateCallbacks.push(entry);
+            return;
+          }
+          if (!changed) return;
+
+          // 同一个回调被绑定到不同的依赖数组时，以最后一次绑定的数组为准。
+          const models = callbackToModelsMap.get(callback);
+          if (!models) return;
+          callback(...Array.from(models, (model) => model()));
+        });
+
+        // 值变更回调可能已经解绑了排在后面的 onUpdate 回调。
+        onUpdateCallbacks.forEach(([callback, id]) => {
+          if (isStillSubscribed(callback, id)) callback(glueState);
+        });
       } finally {
         runtimeVar.runtimeRacePromiseContext = outerRacePromiseContext;
       }
