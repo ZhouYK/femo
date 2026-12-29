@@ -3,6 +3,9 @@
 ## 未发布
 
 - 修复 `useDerivedState`、`useDerivedStateWithModel` 的依赖移除或更换 model 后，之前的 model 更新时仍然会重新计算，导致显示错误的数据的问题（[#109](https://github.com/ZhouYK/femo/issues/109)）
+- 修复 React 18、19 中，`useDerivedState`、`useDerivedStateWithModel` 切换依赖时 callback 抛错，错误边界收不到错误，页面继续显示之前的数据，并且不再更新的问题（[#124](https://github.com/ZhouYK/femo/issues/124)）
+  - ⚠️ 之前被忽略的错误现在会正常抛出。如果 callback 可能抛错，请确认外层有错误边界，否则 React 会卸载整个页面
+  - callback 抛出 promise 时也有同样的问题，现在会显示 `Suspense` 的加载中（包括 React 17）
 
 ## 3.4.1
 

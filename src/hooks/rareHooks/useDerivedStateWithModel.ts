@@ -119,19 +119,18 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     };
   });
 
-  if (deps.length !== cachedDeps.current.length) {
+  const prevDeps = cachedDeps.current;
+  if (deps.length !== prevDeps.length || deps.some((d, i) => !Object.is(d, prevDeps[i]))) {
+    // 需要在计算之前更新，因为 callback 中可能会更新 model，此时要判断它是否还在依赖中
     cachedDeps.current = deps;
-    callWhenChange();
-    analyzeDeps(deps);
-  } else {
-    for (let i = 0; i < deps.length; i += 1) {
-      if (!Object.is(deps[i], cachedDeps.current[i])) {
-        cachedDeps.current = deps;
-        callWhenChange();
-        analyzeDeps(deps);
-        break;
-      }
+    try {
+      callWhenChange();
+    } catch (e) {
+      // 还原后再抛出。React 18+ 报错后会重试渲染，不还原会认为依赖没有变化，不再计算，错误就丢失了
+      cachedDeps.current = prevDeps;
+      throw e;
     }
+    analyzeDeps(deps);
   }
 
   // 解除已经移除的依赖的监听。
