@@ -1,18 +1,30 @@
 import * as React from 'react';
 import { isServer } from './serverRelease';
 
-export type CustomerPromise<T = any> = { success?: boolean; data?: T; error?: any; expiring?: boolean; }  & Promise<T>;
+export type CustomerPromise<T = any> = {
+  success?: boolean;
+  data?: T;
+  error?: any;
+  expiring?: boolean;
+  // 首次渲染使用过这份数据的 model，以及使用后 model 的值
+  used?: { model: any; state: any; };
+  // 因为 model 被其他更新改变而重新发起的请求
+  reloads?: number;
+} & Promise<T>;
 
 export interface SuspenseCache {
   // shared：所有组件共用；scoped：只属于一次服务端渲染；missing：服务端渲染时没有使用 SuspenseProvider，不会写入
   type: 'shared' | 'scoped' | 'missing';
+  // 首次渲染使用后，是否保留到组件挂载。服务端不会挂载组件，不能保留，否则之后的请求会使用它
+  retain: boolean;
   promises: Map<string, CustomerPromise>;
   deps: Map<string, any[] | undefined>;
 }
 
-const createCache = (type: SuspenseCache['type']): SuspenseCache => ({ type, promises: new Map(), deps: new Map() });
+const createCache = (type: SuspenseCache['type']): SuspenseCache => ({ type, retain: type === 'shared', promises: new Map(), deps: new Map() });
 const sharedCache = createCache('shared');
 const missingCache = createCache('missing');
+const sharedCacheInServer: SuspenseCache = { ...sharedCache, retain: false };
 
 // React Server Components 中没有 createContext，但是可以引入 femo 读取 model，所以不能在加载时报错
 const SuspenseCacheContext = React.createContext ? React.createContext<SuspenseCache | null>(null) : null;
@@ -26,13 +38,16 @@ const subscribeNothing = () => () => undefined;
  * 没有 window 不一定是在服务端渲染（比如 Ink），而服务端渲染时一定会调用 getServerSnapshot。
  * 判断条件在运行期间不会变化，所以 hook 的数量是固定的
  */
-const useServerRendering: () => boolean = isServer && useSyncExternalStore
+// 服务端设置了全局的 window 时，不会当成服务端渲染。但是没有 document 就不会是在 hydrate，可以用同样的方法判断
+const noDocument = typeof document === 'undefined';
+const useServerRendering: () => boolean = (isServer || noDocument) && useSyncExternalStore
   ? () => useSyncExternalStore(subscribeNothing, () => false, () => true)
   : () => false;
 
 export const useSuspenseCache = (): SuspenseCache => {
   const scopedCache = React.useContext(SuspenseCacheContext as React.Context<SuspenseCache | null>);
   if (!useServerRendering()) return sharedCache;
+  if (!isServer) return sharedCacheInServer;
   return scopedCache || missingCache;
 };
 

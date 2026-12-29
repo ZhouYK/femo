@@ -4,6 +4,14 @@
 
 - 修复多个组件加载同一个 model 时，先发起的组件一直处于 loading 的问题。现在会等到取代它的更新结束（[#108](https://github.com/ZhouYK/femo/issues/108)）
 - 修复使用 `suspense.persist` 且 `key` 不变时，在 `startTransition` 或 `useDeferredValue` 中改变依赖会不停地发起请求的问题（[#112](https://github.com/ZhouYK/femo/issues/112)）
+- 修复同一个 `Suspense` 中有多个组件使用 `suspense.key` 时，首次加载可能一直不显示，并不停地发起请求的问题。React 18 开发模式的 `StrictMode` 中，只有一个组件时也会这样（[#114](https://github.com/ZhouYK/femo/issues/114)）
+
+  ⚠️ 首次加载的结果现在会保留到组件挂载。没有挂载时大约 1 秒后清理，还有其他 `suspense.key` 的请求没有结束时会更久，一般不超过 5 秒。在这期间，首次渲染的 key 和依赖都相同的组件会直接使用它。请确保不同的请求使用不同的 key
+
+  ⚠️ 首次加载失败，并且组件因为没有数据而报错时，React 重试不再自动重新请求，会由错误边界处理。在错误边界中重试会重新请求。但是如果请求成功了，组件因为返回的数据报错（比如返回 `{ code: 500 }`），清理之前重试仍会使用这份数据。需要重试的情况，请在 service 中抛出错误
+
+  ⚠️ 服务端同时有全局的 `window` 和 `document` 时（比如使用了 jsdom），会被当成浏览器，先后到达的请求也可能使用同一份缓存，请不要在这种环境中使用 `suspense.key` 加载用户的数据
+- 修复使用组件外的 model 和 `suspense.key` 时，在 `startTransition` 中更换组件的 `key` 重新加载，会不停地发起请求的问题
 
 ## 3.4.0
 
