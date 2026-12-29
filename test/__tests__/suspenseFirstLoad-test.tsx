@@ -476,6 +476,42 @@ describe('多个请求都失败', () => {
     });
   });
 
+  [
+    [100, 3000],
+    [3000, 100],
+    [100, 10000],
+  ].forEach(([timeA, timeB]) => {
+    testConcurrent(`快的请求刚好约 100 毫秒失败时（${timeA} / ${timeB}），不会不停地重新请求`, async () => {
+      const counts: Record<string, number> = { a: 0, b: 0 };
+      const models: Record<string, FemoModel<any>> = { a: glue<any>('空'), b: glue<any>('空') };
+      const Item = ({ name, time }: { name: string; time: number; }) => {
+        const [data] = useModel<any>(models[name], () => {
+          counts[name] += 1;
+          return wait(time).then(() => { throw new Error('失败'); });
+        }, [], { suspense: { key: `suspense-first-load-fast-fail-${timeA}-${timeB}-${name}` } });
+        return <>{data}</>;
+      };
+      const { container, unmount } = render(<React.Suspense fallback="加载中"><Item name="a" time={timeA} /><Item name="b" time={timeB} /></React.Suspense>);
+      try {
+        const deadline = Date.now() + Math.max(timeA, timeB) * 3 + 5000;
+        while (container.textContent !== '空空' && Date.now() < deadline) {
+          // eslint-disable-next-line no-await-in-loop
+          await wait(50);
+        }
+        expect(container.textContent).toBe('空空');
+        const totalA = counts.a;
+        const totalB = counts.b;
+        expect(totalA).toBeLessThanOrEqual(6);
+        expect(totalB).toBeLessThanOrEqual(6);
+        await wait(500);
+        expect(counts.a).toBe(totalA);
+        expect(counts.b).toBe(totalB);
+      } finally {
+        unmount();
+      }
+    }, 40000);
+  });
+
   testConcurrent('其他请求很慢时，在错误边界中连续重试，每次都会重新请求', async () => {
     const { Item, useLoad, settle, counts } = setup('组件内的 model');
     const error = jest.spyOn(console, 'error').mockImplementation(() => undefined);
