@@ -4,7 +4,7 @@ import runtimeVar from '../../core/runtimeVar';
 import { isServer } from '../../core/serverRelease';
 import subscribe from '../../core/subscribe';
 import { Callback, FemoModel } from '../../../index';
-import {isArray, isModel} from '../../tools';
+import { depsDifferent, isArray, isModel } from '../../tools';
 import useReattach from '../internalHooks/useReattach';
 import useServerRelease from '../internalHooks/useServerRelease';
 
@@ -81,6 +81,8 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   };
 
   const [map] = useState(() => new Map<FemoModel<any>, () => void>());
+  // 切换依赖时 callback 抛错（或者抛出 promise），之后还没有成功渲染过
+  const failedRef = useRef(false);
 
   const analyzeDeps = (ds: any[]) => {
     if (!isArray(ds) || detachedRef.current) return;
@@ -93,6 +95,9 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
         }
         // 绑定
         map.set(d, (d as FemoModel<any>).onChange(() => {
+          // 切换依赖失败后，这里的 callback 是切换前的，也不能用来计算（比如切换时清空了之前的 model，会读到空的数据）。
+          // 记录的依赖换成不会相同的值，让下一次渲染一定重新计算
+          if (failedRef.current) cachedDeps.current = [failedRef];
           // 已经移除、但还没有解除监听。这里的 callback 可能是之前的，不能用来计算，只触发渲染：
           // 如果页面仍然在使用这个依赖（比如 transition 挂起），渲染时会发现依赖不同，重新计算
           if (!cachedDeps.current.includes(d)) {
@@ -120,7 +125,7 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   });
 
   const prevDeps = cachedDeps.current;
-  if (deps.length !== prevDeps.length || deps.some((d, i) => !Object.is(d, prevDeps[i]))) {
+  if (depsDifferent(prevDeps, deps)) {
     // 需要在计算之前更新，因为 callback 中可能会更新 model，此时要判断它是否还在依赖中
     cachedDeps.current = deps;
     try {
@@ -128,10 +133,12 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     } catch (e) {
       // 还原后再抛出。React 18+ 报错后会重试渲染，不还原会认为依赖没有变化，不再计算，错误就丢失了
       cachedDeps.current = prevDeps;
+      failedRef.current = true;
       throw e;
     }
     analyzeDeps(deps);
   }
+  failedRef.current = false;
 
   // 解除已经移除的依赖的监听。
   // 放在提交后，因为渲染可能被放弃（比如 transition 中挂起），此时页面显示的还是之前的依赖的数据。

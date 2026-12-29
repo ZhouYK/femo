@@ -8,19 +8,8 @@ import {
 } from '../../core/constants';
 import { isRaceError } from '../../core/genRaceQueue';
 import { CustomerPromise, SuspenseCache, useSuspenseCache } from '../../core/suspenseCache';
-import { isAsync, isModel } from '../../tools';
+import { depsDifferent, isAsync, isModel } from '../../tools';
 import { runtimePromiseDeprecatedVarAssignment } from './useCloneModel';
-
-const depsDifferent = (source: any[] = [], target: any[] = []) => {
-  if ((source ?? []).length !== (target ?? []).length) return true;
-  const l = source?.length ?? 0;
-  for (let i = 0; i < l; i += 1) {
-    if (!Object.is(source[i], target[i])) {
-      return true;
-    }
-  }
-  return false;
-}
 
 const getDifferentIndex = (source: any[] = [], target: any[] = []) => {
   const sl = source.length;
