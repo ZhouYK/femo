@@ -31,6 +31,12 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   const failedRef = useRef(false);
   // 切换依赖失败期间，依赖更新后计算的结果还没有写入 model（要等页面提交后才写入）
   const pendingRef = useRef(false);
+  // 失败后已经重新计算，提交后需要检查结果是否已经写入 model
+  const recoveredRef = useRef(false);
+  // 最近一次计算时 callback 抛错，记录的结果不是最新的
+  const staleRef = useRef(false);
+  // 切换依赖失败前的依赖，以及当时的值，用于判断放弃切换后是否需要重新计算
+  const beforeRef = useRef<{ deps: any[]; depStates: Map<FemoModel<any>, any>; } | undefined>(undefined);
 
   const [, refresh] = useState({});
   const subscribeCallback = useCallback<Callback>((s) => {
@@ -51,7 +57,11 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     release(unsubCallbackRef.current);
   }
   // noticeChangeRef 是之前的 model 的数据，不能用来计算新的 model
-  if (modelRef.current !== model) pendingRef.current = false;
+  const modelChanged = modelRef.current !== model;
+  if (modelChanged) {
+    pendingRef.current = false;
+    beforeRef.current = undefined;
+  }
   modelRef.current = model;
 
   const updateState = useCallback((s: S, silent = true) => {
@@ -77,8 +87,10 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   };
 
   const callWhenChange = (silent = true) => {
+    staleRef.current = true;
     // 结果还没有写入 model 时，从上一次的结果开始计算，避免累积的数据丢失更新
     const s = callback(pendingRef.current ? noticeChangeRef.current : (modelRef.current as FemoModel<S>)());
+    staleRef.current = false;
     if (failedRef.current && !silent && !keepSilentRef.current) pendingRef.current = true;
     updateState(s, silent);
     // cleanup 之后的渲染也可能触发计算，需要更新记录的值，避免 effect 重新执行时重复计算
@@ -129,12 +141,28 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     };
   });
 
-  // 切换依赖失败后，下一次渲染一定重新计算：可能是重试，也可能是放弃了切换
+  // 切换依赖失败后，下一次渲染一定要处理：可能是重试，也可能是放弃了切换
   if (failedRef.current || depsDifferent(cachedDeps.current, deps)) {
+    const retry = failedRef.current;
+    const before = beforeRef.current;
+    // 放弃了切换（或者 transition 挂起时，旧的页面重新渲染），并且依赖的值没有变化，之前的结果仍然有效。
+    // 不重新计算，避免覆盖期间对 model 的更新
+    const unchanged = retry && !!before && !depsDifferent(before.deps, deps)
+      && Array.from(before.depStates).every(([d, state]) => Object.is(d(), state));
+    // 之前的结果可能不是最新的时不记录，放弃切换后会重新计算：callback 抛错；cleanup 之后没有监听依赖
+    if (!retry && !modelChanged && !staleRef.current && !detachedRef.current) {
+      beforeRef.current = { deps: cachedDeps.current, depStates: getDepStates(cachedDeps.current) };
+    }
     cachedDeps.current = deps;
-    failedRef.current = true;
-    callWhenChange();
+    if (!unchanged) {
+      failedRef.current = true;
+      callWhenChange();
+      // 同时换回了之前的 model 时不检查，保留期间对它的更新
+      if (retry && !modelChanged) recoveredRef.current = true;
+    }
     failedRef.current = false;
+    staleRef.current = false;
+    beforeRef.current = undefined;
     analyzeDeps(deps);
   }
 
@@ -174,6 +202,12 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     if (!Object.is(s, state)) {
       subscribeCallback(s);
     }
+    // 切换依赖失败后，记录的依赖和页面使用的可能不同，上面只恢复了前者的监听。
+    // 子组件使用 React.memo 时不会再次渲染，需要触发渲染来重新计算和监听
+    if (failedRef.current) {
+      refresh({});
+      return;
+    }
     // 依赖在期间有变更，则重新计算
     if (Array.from(map.keys()).some((d) => !Object.is(d(), depStates.get(d)))) {
       callWhenChange(false);
@@ -197,7 +231,18 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   }, [noticeChangeRef.current]);
 
   // 需要放在上面更新 model 的 effect 之后
-  useEffect(() => { pendingRef.current = false; });
+  useEffect(() => {
+    pendingRef.current = false;
+    if (!recoveredRef.current) return;
+    recoveredRef.current = false;
+    // 失败期间 model 可能被更新过，而重新计算的结果和上一次提交的相同，上面的 effect 不会执行，导致 model 和页面不一致。
+    // 已经一致时不写入，避免取代 model 正在进行的异步更新
+    const currentModel = modelRef.current as FemoModel<S>;
+    if (keepSilentRef.current || Object.is(currentModel(), noticeChangeRef.current)) return;
+    runtimeVar.runtimeFromDerived = true;
+    currentModel.race(noticeChangeRef.current, defaultReducer, subscribeCallback);
+    runtimeVar.runtimeFromDerived = false;
+  });
 
   return [keepSilentRef.current ? modelRef.current() : noticeChangeRef.current]
 }
