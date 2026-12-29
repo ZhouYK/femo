@@ -83,6 +83,8 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   const [map] = useState(() => new Map<FemoModel<any>, () => void>());
   // 切换依赖时 callback 抛错（或者抛出 promise），之后还没有成功渲染过
   const failedRef = useRef(false);
+  // 页面正在使用的 model。没有提交的渲染也会更新 modelRef
+  const committedModelRef = useRef(model);
 
   const analyzeDeps = (ds: any[]) => {
     if (!isArray(ds) || detachedRef.current) return;
@@ -95,16 +97,24 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
         }
         // 绑定
         map.set(d, (d as FemoModel<any>).onChange(() => {
-          // 切换依赖失败后，这里的 callback 是切换前的，也不能用来计算（比如切换时清空了之前的 model，会读到空的数据）。
+          // 切换依赖失败，并且同时更换了传入的 model：这里的 callback 是切换前的，不能把结果写进新的 model。
           // 记录的依赖换成不会相同的值，让下一次渲染一定重新计算
-          if (failedRef.current) cachedDeps.current = [failedRef];
+          if (failedRef.current && modelRef.current !== committedModelRef.current) cachedDeps.current = [failedRef];
           // 已经移除、但还没有解除监听。这里的 callback 可能是之前的，不能用来计算，只触发渲染：
           // 如果页面仍然在使用这个依赖（比如 transition 挂起），渲染时会发现依赖不同，重新计算
           if (!cachedDeps.current.includes(d)) {
             refresh({});
             return;
           }
-          callWhenChange(false);
+          try {
+            callWhenChange(false);
+          } catch (e) {
+            if (!failedRef.current) throw e;
+            // 切换依赖失败后，仍然用之前的 callback 计算，避免累积的数据丢失更新。
+            // 但是它可能会报错（比如切换时清空了之前的 model），此时由下一次渲染重新计算
+            cachedDeps.current = [failedRef];
+            refresh({});
+          }
         }))
         release(map.get(d) as () => void);
       }
@@ -146,6 +156,7 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   // 每次提交都检查，不传依赖：渲染后 React 可能因为状态没有变化而不提交，之后的渲染会认为依赖没有变化，不再执行
   const committedDeps = cachedDeps.current;
   useCommitEffect(() => {
+    committedModelRef.current = model;
     // 之后还有过没有提交的渲染，依赖已经不同。Suspense 重新显示内容时，会再次执行之前的 effect，
     // 此时不能解除，否则之后的渲染会认为依赖没有变化，不再监听
     if (cachedDeps.current !== committedDeps) return;

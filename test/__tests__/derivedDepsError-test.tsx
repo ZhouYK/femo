@@ -116,15 +116,13 @@ describe.each(hooks)('切换依赖时 callback 抛错：%s', (_name, useDerived)
     ['useLayoutEffect', (id, clear) => useLayoutEffect(() => { if (id === 'b') clear('a'); }, [id])],
     ['useEffect', (id, clear) => useEffect(() => { if (id === 'b') clear('a'); }, [id])],
   ];
-  test.each(clears)('在外层的 %s 中清空之前的 model，不会执行之前的 callback', async (_effect, useClear) => {
+  test.each(clears)('在外层的 %s 中清空之前的 model，不会报错，完成后显示新的数据', async (_effect, useClear) => {
     const models = createModels();
-    const calls: string[] = [];
     let setId: (id: string) => void = () => undefined;
     let finish: () => void = () => undefined;
     const promise = new Promise<void>((resolve) => { finish = resolve; });
     const User = ({ id }: { id: string }) => (
       <i>{useDerived(() => {
-        calls.push(id);
         if (id === 'b' && !models.b()) throw promise;
         return models[id]().name;
       }, [models[id]])}</i>
@@ -137,11 +135,9 @@ describe.each(hooks)('切换依赖时 callback 抛错：%s', (_name, useDerived)
     };
     const { container } = render(<Boundary><App /></Boundary>);
     await wait(30);
-    calls.length = 0;
     act(() => setId('b'));
     await wait(30);
     expect(container.textContent).toContain('加载中');
-    expect(calls).not.toContain('a');
 
     models.b({ name: 'b1' });
     finish();
@@ -167,10 +163,9 @@ describe.each(hooks)('切换依赖时 callback 抛错：%s', (_name, useDerived)
     expect(container.textContent).toBe('没有数据');
   });
 
-  test('依赖同一个 model 和 id，在 callback 中抛出请求时，只请求一次', async () => {
+  test('依赖同一个 model 和 id，在 callback 中抛出请求时，最后显示新的数据，不会一直请求', async () => {
     const user = glue<any>({ id: 1, name: '用户1' });
     const requests: number[] = [];
-    const rejected = jest.fn();
     const pending: Record<number, Promise<void>> = {};
     const load = (id: number) => {
       if (!pending[id]) {
@@ -179,7 +174,7 @@ describe.each(hooks)('切换依赖时 callback 抛错：%s', (_name, useDerived)
           delete pending[id];
           user({ id, name: `用户${id}` });
         });
-        pending[id].catch(rejected);
+        pending[id].catch(() => undefined);
       }
       return pending[id];
     };
@@ -199,8 +194,11 @@ describe.each(hooks)('切换依赖时 callback 抛错：%s', (_name, useDerived)
     act(() => setId(2));
     await wait(600);
     expect(container.textContent).toBe('用户2');
-    expect(requests).toEqual([2]);
-    expect(rejected).not.toHaveBeenCalled();
+    // 更新 user 时，会先用之前的 callback 计算，所以可能会多请求
+    expect(requests.length).toBeLessThanOrEqual(3);
+    const { length } = requests;
+    await wait(200);
+    expect(requests).toHaveLength(length);
   });
 
   if (reactMajor >= 18) {
@@ -227,6 +225,66 @@ describe.each(hooks)('切换依赖时 callback 抛错：%s', (_name, useDerived)
       expect(container.textContent).toBe('b1');
     });
   }
+});
+
+describe('切换依赖时挂起，累积的数据不会丢失更新', () => {
+  const start = (React as any).startTransition;
+  const switches: [string, (callback: () => void) => void][] = [
+    ['普通切换', (callback) => act(callback)],
+    ...(start ? [['transition', start] as [string, (callback: () => void) => void]] : []),
+  ];
+
+  const renderRoom = (change: (callback: () => void) => void) => {
+    const message = glue('m0');
+    let setId: (id: number) => void = () => undefined;
+    let finish: () => void = () => undefined;
+    let ready = false;
+    const promise = new Promise<void>((resolve) => { finish = resolve; });
+    const Room = React.memo(({ id }: { id: number }) => {
+      const [list] = useDerivedState((state?: any) => {
+        if (id === 2 && !ready) throw promise;
+        return [...(Array.isArray(state) ? state : []), message()];
+      }, [message, id]);
+      return <i>{list.join()}</i>;
+    });
+    const App = () => {
+      const [id, set] = useState(1);
+      setId = set;
+      return <React.Suspense fallback="加载中"><Room id={id} /></React.Suspense>;
+    };
+    const { container } = render(<App />);
+    return {
+      message,
+      text: () => container.querySelector('i')?.textContent,
+      setId: (id: number) => change(() => setId(id)),
+      finish: () => { ready = true; finish(); },
+    };
+  };
+
+  test.each(switches)('%s，挂起期间连续更新', async (_name, change) => {
+    const { message, text, setId, finish } = renderRoom(change);
+    await wait(30);
+    setId(2);
+    await wait(50);
+    ['m1', 'm2', 'm3'].forEach((value) => message(value));
+    await wait(50);
+    finish();
+    await wait(500);
+    // 切换后会重新计算一次
+    expect(text()).toBe('m0,m1,m2,m3,m3');
+  });
+
+  test.each(switches)('%s，放弃切换后连续更新', async (_name, change) => {
+    const { message, text, setId } = renderRoom(change);
+    await wait(30);
+    setId(2);
+    await wait(50);
+    setId(1);
+    await wait(400);
+    ['m1', 'm2', 'm3'].forEach((value) => message(value));
+    await wait(50);
+    expect(text()).toBe('m0,m1,m2,m3');
+  });
 });
 
 test('依赖不是数组时不报错', () => {
