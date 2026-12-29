@@ -84,13 +84,18 @@ const expireSuspenseCache = ({ promises, deps }: SuspenseCache, key: string) => 
     promises.delete(key);
     deps.delete(key);
   };
-  const hasPending = () => Array.from(promises.values()).some((p) => p.success === undefined);
+  // 正在进行的请求，以及刚结束、还没有在重试渲染中被使用的请求
+  const isPending = (p: CustomerPromise) => (
+    p.success === undefined
+    || (!p.expiring && p.settledAt !== undefined && Date.now() - p.settledAt < suspenseExpireConfig.failureDelay)
+  );
+  const hasPending = () => Array.from(promises.values()).some(isPending);
   const removals = Math.min(earlyRemovals.get(key) ?? 0, suspenseExpireConfig.maxExtend);
   const removeEarly = () => {
     if (promises.get(key) !== promise) return;
     if (hasPending()) {
       // 正在等待的请求也是被清理后重新发起的，说明它们在互相等待。只是别处有一个慢的请求时不用延长，否则在错误边界中重试会没有反应
-      const alternating = Array.from(promises).some(([k, p]) => p.success === undefined && earlyRemovals.has(k));
+      const alternating = Array.from(promises).some(([k, p]) => isPending(p) && earlyRemovals.has(k));
       earlyRemovals.set(key, alternating ? removals + 1 : removals);
     } else {
       earlyRemovals.delete(key);
@@ -230,10 +235,12 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
           const p: CustomerPromise = request.then((data) => {
             p.success = true;
             p.data = data;
+            p.settledAt = Date.now();
             lastLoads.set(model, { key: susKey, state: model() });
           }).catch((err) => {
             p.success = false;
             p.error = err;
+            p.settledAt = Date.now();
             return Promise.reject(err);
           });
           p.reloads = reloads;
@@ -276,8 +283,10 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
               const tmpP: CustomerPromise = p.then((data) => {
                 tmpP.success = true;
                 tmpP.data = data;
+                tmpP.settledAt = Date.now();
               }).catch((err) => {
                 tmpP.success = false;
+                tmpP.settledAt = Date.now();
                 return Promise.reject(err);
               });
               cache.set(susKey, tmpP);
