@@ -1,3 +1,4 @@
+import * as React from 'react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { defaultReducer } from '../../core/glue';
 import runtimeVar from '../../core/runtimeVar';
@@ -12,6 +13,11 @@ import useServerRelease from '../internalHooks/useServerRelease';
 // React Native 也没有 document，但是会挂载组件，需要使用 useLayoutEffect。判断条件在运行期间不会变化
 const isReactNative = typeof navigator !== 'undefined' && navigator.product === 'ReactNative';
 const useCommitEffect = isServer || (typeof document === 'undefined' && !isReactNative) ? useEffect : useLayoutEffect;
+
+// React 17 没有 useInsertionEffect。用 toString 是为了避免打包工具在 React 17 下提示找不到这个导出
+const useInsertionEffect: typeof useLayoutEffect | undefined = (React as any)['useInsertionEffect'.toString()];
+// 组件从页面移除时执行。只是被 Suspense 隐藏时，useLayoutEffect 的 cleanup 会执行（React 18、19），useInsertionEffect 的不会
+const useRemoveEffect = useInsertionEffect ?? useCommitEffect;
 
 const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (state: S) => S, deps: any[], callWhenInitial = true, keepSilent = false): [S] => {
   const modelRef = useRef<FemoModel<S> | undefined>(undefined);
@@ -29,20 +35,28 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
 
   // 切换依赖时 callback 抛错（或者抛出 promise），之后还没有成功渲染过
   const failedRef = useRef(false);
-  // 切换依赖失败后，还没有提交过
-  const uncommittedRef = useRef(false);
-  // 上面的期间，依赖更新后计算的结果还没有写入 model
+  // 页面没有提交时，依赖更新后计算的结果还没有写入 model
   const pendingRef = useRef(false);
+  // 最近一次渲染还没有提交
+  const renderedRef = useRef(false);
+  renderedRef.current = true;
+  // 依赖更新后还没有提交
+  const waitingRef = useRef(false);
+  // 被 Suspense 隐藏，重新显示之前不会提交
+  const hiddenRef = useRef(false);
+  const removedRef = useRef(false);
   // 最近一次提交时页面显示的数据
   const committedRef = useRef<S>(noticeChangeRef.current);
   // 最近一次提交时的 model
   const committedModelRef = useRef(model);
-  // 切换依赖失败时，数据和页面显示的不同（期间 model 被更新过），恢复后需要写入 model
+  // 页面没有提交时，数据和页面显示的不同（期间 model 被更新过），恢复后需要写入 model
   const changedRef = useRef(false);
 
   const [, refresh] = useState({});
   const subscribeCallback = useCallback<Callback>((s) => {
     noticeChangeRef.current = s;
+    // model 已经是最新的
+    pendingRef.current = false;
 
     // 与其他带有 model 监听的 hook 搭配使用时，那么自身则不刷新
     if (keepSilentRef.current) {
@@ -73,11 +87,21 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     runtimeVar.runtimeFromDerived = false;
   }, []);
 
+  // 页面没有提交时，不能等提交后才写入 model，否则期间再次更新会从旧的数据开始计算，丢失这次更新
   const writePending = useCallback(() => {
     // 同时更换了传入的 model 时，结果是之前的 callback 计算的，切换完成前不写进新的 model，因为可能会放弃切换
-    if (!pendingRef.current || modelRef.current !== committedModelRef.current) return;
+    if (!pendingRef.current || removedRef.current || modelRef.current !== committedModelRef.current) return;
     pendingRef.current = false;
-    writeModel();
+    // 写入后依赖可能又变回原值，恢复后的结果和页面显示的相同，也需要写入 model
+    changedRef.current = true;
+    // 不用 race：切换时抛出的可能就是这个 model 的请求，取消后页面会一直挂起
+    runtimeVar.runtimeFromDerived = true;
+    runtimeVar.runtimeNoPreTreat = true;
+    try {
+      (modelRef.current as FemoModel<S>)(noticeChangeRef.current, defaultReducer, subscribeCallback);
+    } finally {
+      runtimeVar.runtimeFromDerived = false;
+    }
   }, []);
 
   const updateState = useCallback((s: S, silent = true) => {
@@ -105,8 +129,27 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   const callWhenChange = (silent = true) => {
     // 结果还没有写入 model 时，从上一次的结果开始计算，避免累积的数据丢失更新
     const s = callback(pendingRef.current ? noticeChangeRef.current : (modelRef.current as FemoModel<S>)());
-    if (uncommittedRef.current && !silent && !keepSilentRef.current) pendingRef.current = true;
-    updateState(s, silent);
+    if (silent || keepSilentRef.current) {
+      updateState(s, silent);
+    } else {
+      renderedRef.current = false;
+      waitingRef.current = true;
+      if (failedRef.current || hiddenRef.current) pendingRef.current = true;
+      updateState(s, silent);
+      // 已经渲染但是没有提交，说明这次渲染被放弃了，比如没有使用 createRoot 时，组件自己挂起
+      if (renderedRef.current) pendingRef.current = true;
+      const notice = noticeChangeRef.current;
+      Promise.resolve().then(() => {
+        // 已经卸载（或者被 Activity 隐藏，重新显示时会执行 effect 来写入），不能写入，model 可能已经被清空
+        if (detachedRef.current) return;
+        // React 17 会同步渲染，此时没有提交就是被放弃了。组件可能在执行到这里之前就挂起了，所以不能只看有没有渲染
+        const abandoned = useInsertionEffect ? renderedRef.current : waitingRef.current;
+        if (!abandoned && !hiddenRef.current) return;
+        // 期间 model 没有被更新过
+        if (Object.is(noticeChangeRef.current, notice)) pendingRef.current = true;
+        writePending();
+      });
+    }
     // cleanup 之后的渲染也可能触发计算，需要更新记录的值，避免 effect 重新执行时重复计算
     if (detachedRef.current) {
       detachedDataRef.current = {
@@ -164,13 +207,7 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
       callWhenChange();
       failedRef.current = false;
     } finally {
-      if (failedRef.current) {
-        uncommittedRef.current = true;
-        if (!modelChanged && !Object.is(notice, committedRef.current)) changedRef.current = true;
-        // 这次渲染不会提交，不能等提交后才写入，否则期间直接更新 model 时，会从旧的数据开始，丢失依赖的更新。
-        // 渲染时不能通知其他监听者，所以放在渲染之后
-        if (pendingRef.current) Promise.resolve().then(writePending);
-      }
+      if (failedRef.current && !modelChanged && !Object.is(notice, committedRef.current)) changedRef.current = true;
     }
     analyzeDeps(deps);
   }
@@ -183,6 +220,8 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   // 最近一次提交时的依赖
   const committedDepsRef = useRef(committedDeps);
   useCommitEffect(() => {
+    renderedRef.current = false;
+    waitingRef.current = false;
     committedDepsRef.current = committedDeps;
     committedModelRef.current = model;
     // 之后还有过没有提交的渲染，依赖已经不同。Suspense 重新显示内容时，会再次执行之前的 effect，
@@ -198,7 +237,14 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   // Suspense 重新显示内容时会执行（React 18、19）。此时仍然是切换失败的状态，或者已经计算成功但是没有提交，
   // 说明放弃了切换，而子组件使用了 React.memo，没有再次渲染，需要触发渲染来重新计算
   useCommitEffect(() => {
+    hiddenRef.current = false;
     if (failedRef.current || cachedDeps.current !== committedDepsRef.current) refresh({});
+    return () => { hiddenRef.current = true; };
+  }, []);
+
+  useRemoveEffect(() => {
+    removedRef.current = false;
+    return () => { removedRef.current = true; };
   }, []);
 
   // 需要放在下面更新 model 的 effect 之前，先补上期间的变更，避免用旧的值覆盖 model
@@ -254,9 +300,7 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     committedRef.current = notice;
     pendingRef.current = false;
     // 还没有恢复。StrictMode、Activity 会重新执行 effect
-    if (failedRef.current) return;
-    uncommittedRef.current = false;
-    if (!changedRef.current) return;
+    if (failedRef.current || !changedRef.current) return;
     changedRef.current = false;
     // 重新计算的结果和上一次提交的相同，上面的 effect 不会执行，而 model 期间被更新过，需要写入，保持和页面一致。
     // 已经一致时不写入，避免取代 model 正在进行的异步更新
