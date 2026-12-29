@@ -902,3 +902,81 @@ test.each([['兄弟组件仍然挂起', true], ['刚加载完', false]])('%s时�
   await wait(50);
   expect(values()).toEqual(['a1', 'a1']);
 });
+
+// 挂起期间依赖先更新，然后直接更新传入的 model，两边的更新都不能丢失
+describe.each(switches)('切换依赖时挂起，期间直接更新传入的 model：%s', (_name, change) => {
+  const renderRoom = (getModel: (id: string) => any) => {
+    const message = glue('m0');
+    let ready = false;
+    let resolve: () => void = () => undefined;
+    const promise = new Promise<void>((r) => { resolve = r; });
+    let setId: (id: string) => void = () => undefined;
+    const Room = ({ id }: { id: string }) => {
+      const [value] = useDerivedStateWithModel<string[]>(getModel(id), (prev) => {
+        if (id === 'b' && !ready) throw promise;
+        return [...prev, message()];
+      }, [message, id]);
+      return <i>{value.join('，')}</i>;
+    };
+    const App = () => {
+      const [id, set] = useState('a');
+      setId = set;
+      return <React.Suspense fallback="加载中"><Room id={id} /></React.Suspense>;
+    };
+    const { container } = render(<App />);
+    return {
+      message,
+      change: (id: string) => change(() => setId(id)),
+      finish: () => { ready = true; resolve(); },
+      text: () => container.querySelector('i')?.textContent,
+    };
+  };
+
+  const updates: [string, (list: any) => void][] = [
+    ['list(...)', (list) => list([...list(), 'S'])],
+    ['list(函数)', (list) => list((prev: string[]) => [...prev, 'S'])],
+    ['list.silent(...)', (list) => list.silent([...list(), 'S'])],
+  ];
+  const cases = updates.flatMap(([name, update]) => [
+    [name, '切换完成', update, true] as const,
+    [name, '放弃切换', update, false] as const,
+  ]);
+
+  test.each(cases)('%s，%s后不会丢失更新', async (_update, _end, update, finished) => {
+    const list = glue<string[]>([]);
+    const room = renderRoom(() => list);
+    await wait(30);
+    room.change('b');
+    await wait(50);
+    room.message('m1');
+    await wait(50);
+    // 不等切换完成，已经写入 model
+    expect(list()).toContain('m1');
+    update(list);
+    await wait(50);
+    room.message('m2');
+    await wait(50);
+    if (finished) room.finish();
+    else room.change('a');
+    await wait(400);
+    // 重新计算可能会重复，但是不能丢失，顺序也不变
+    expect(Array.from(new Set(list()))).toEqual(['m0', 'm1', 'S', 'm2']);
+    expect(room.text()).toBe(list().join('，'));
+  });
+
+  test('同时更换传入的 model 时，之前的 callback 的结果不会写进新的 model', async () => {
+    const lists: Record<string, any> = { a: glue<string[]>([]), b: glue<string[]>([]) };
+    const room = renderRoom((id) => lists[id]);
+    await wait(30);
+    room.change('b');
+    await wait(50);
+    room.message('m1');
+    await wait(50);
+    expect(lists.b()).toEqual([]);
+    room.change('a');
+    await wait(400);
+    expect(lists.b()).toEqual([]);
+    expect(lists.a()).toContain('m1');
+    expect(room.text()).toBe(lists.a().join('，'));
+  });
+});

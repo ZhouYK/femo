@@ -29,10 +29,14 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
 
   // 切换依赖时 callback 抛错（或者抛出 promise），之后还没有成功渲染过
   const failedRef = useRef(false);
-  // 切换依赖失败期间，依赖更新后计算的结果还没有写入 model（要等页面提交后才写入）
+  // 切换依赖失败后，还没有提交过
+  const uncommittedRef = useRef(false);
+  // 上面的期间，依赖更新后计算的结果还没有写入 model
   const pendingRef = useRef(false);
   // 最近一次提交时页面显示的数据
   const committedRef = useRef<S>(noticeChangeRef.current);
+  // 最近一次提交时的 model
+  const committedModelRef = useRef(model);
   // 切换依赖失败时，数据和页面显示的不同（期间 model 被更新过），恢复后需要写入 model
   const changedRef = useRef(false);
 
@@ -54,13 +58,27 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     unsubCallbackRef.current = subscribe([model], subscribeCallback, false, true);
     release(unsubCallbackRef.current);
   }
-  // noticeChangeRef 是之前的 model 的数据，不能用来计算新的 model
   const modelChanged = modelRef.current !== model;
   if (modelChanged) {
+    // noticeChangeRef 是之前的 model 的数据，不能用来计算新的 model
     pendingRef.current = false;
     changedRef.current = false;
   }
   modelRef.current = model;
+
+  // 通知 model 的其他监听者，不包括自己
+  const writeModel = useCallback(() => {
+    runtimeVar.runtimeFromDerived = true;
+    (modelRef.current as FemoModel<S>).race(noticeChangeRef.current, defaultReducer, subscribeCallback);
+    runtimeVar.runtimeFromDerived = false;
+  }, []);
+
+  const writePending = useCallback(() => {
+    // 同时更换了传入的 model 时，结果是之前的 callback 计算的，切换完成前不写进新的 model，因为可能会放弃切换
+    if (!pendingRef.current || modelRef.current !== committedModelRef.current) return;
+    pendingRef.current = false;
+    writeModel();
+  }, []);
 
   const updateState = useCallback((s: S, silent = true) => {
     runtimeVar.runtimeFromDerived = true;
@@ -87,7 +105,7 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   const callWhenChange = (silent = true) => {
     // 结果还没有写入 model 时，从上一次的结果开始计算，避免累积的数据丢失更新
     const s = callback(pendingRef.current ? noticeChangeRef.current : (modelRef.current as FemoModel<S>)());
-    if (failedRef.current && !silent && !keepSilentRef.current) pendingRef.current = true;
+    if (uncommittedRef.current && !silent && !keepSilentRef.current) pendingRef.current = true;
     updateState(s, silent);
     // cleanup 之后的渲染也可能触发计算，需要更新记录的值，避免 effect 重新执行时重复计算
     if (detachedRef.current) {
@@ -146,7 +164,13 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
       callWhenChange();
       failedRef.current = false;
     } finally {
-      if (failedRef.current && !modelChanged && !Object.is(notice, committedRef.current)) changedRef.current = true;
+      if (failedRef.current) {
+        uncommittedRef.current = true;
+        if (!modelChanged && !Object.is(notice, committedRef.current)) changedRef.current = true;
+        // 这次渲染不会提交，不能等提交后才写入，否则期间直接更新 model 时，会从旧的数据开始，丢失依赖的更新。
+        // 渲染时不能通知其他监听者，所以放在渲染之后
+        if (pendingRef.current) Promise.resolve().then(writePending);
+      }
     }
     analyzeDeps(deps);
   }
@@ -160,6 +184,7 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   const committedDepsRef = useRef(committedDeps);
   useCommitEffect(() => {
     committedDepsRef.current = committedDeps;
+    committedModelRef.current = model;
     // 之后还有过没有提交的渲染，依赖已经不同。Suspense 重新显示内容时，会再次执行之前的 effect，
     // 此时不能解除，否则之后的渲染会认为依赖没有变化，不再监听
     if (cachedDeps.current !== committedDeps) return;
@@ -220,9 +245,7 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     // 其中 1、2 这两种情况都会将最新的值赋值给 noticeChangeRef.current，而没有去更新 modelRef.current，因此需要手动调用一次 modelRef.current 去更新
     // 情况 3 是，其他地方更新了 modelRef.current 的值，通知到了这里。在 subscribeCallback 中去更新了 noticeChangeRef.current，组件刷新。
     // 此时 modelRef.current 内部的 state 和 noticeChangeRef.current 应该是一样的，不会引起 onChange
-    runtimeVar.runtimeFromDerived = true;
-    (modelRef.current as FemoModel<S>).race(noticeChangeRef.current, defaultReducer, subscribeCallback);
-    runtimeVar.runtimeFromDerived = false;
+    writeModel();
   }, [noticeChangeRef.current]);
 
   // 需要放在上面更新 model 的 effect 之后
@@ -231,15 +254,14 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     committedRef.current = notice;
     pendingRef.current = false;
     // 还没有恢复。StrictMode、Activity 会重新执行 effect
-    if (failedRef.current || !changedRef.current) return;
+    if (failedRef.current) return;
+    uncommittedRef.current = false;
+    if (!changedRef.current) return;
     changedRef.current = false;
     // 重新计算的结果和上一次提交的相同，上面的 effect 不会执行，而 model 期间被更新过，需要写入，保持和页面一致。
     // 已经一致时不写入，避免取代 model 正在进行的异步更新
-    const currentModel = modelRef.current as FemoModel<S>;
-    if (keepSilentRef.current || Object.is(currentModel(), noticeChangeRef.current)) return;
-    runtimeVar.runtimeFromDerived = true;
-    currentModel.race(noticeChangeRef.current, defaultReducer, subscribeCallback);
-    runtimeVar.runtimeFromDerived = false;
+    if (keepSilentRef.current || Object.is((modelRef.current as FemoModel<S>)(), noticeChangeRef.current)) return;
+    writeModel();
   });
 
   return [keepSilentRef.current ? modelRef.current() : noticeChangeRef.current]
