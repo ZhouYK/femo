@@ -5,7 +5,7 @@ import { act, reactMajor, render } from '../utils/react';
 
 const wait = (time: number) => new Promise((resolve) => { setTimeout(resolve, time); });
 
-type Hook = (callback: () => any, deps: any[]) => any;
+type Hook = (callback: (state?: any) => any, deps: any[]) => any;
 const hooks: [string, Hook][] = [
   ['useDerivedState', (callback, deps) => useDerivedState(callback, deps)[0]],
   ['useDerivedStateWithModel', (callback, deps) => {
@@ -194,7 +194,7 @@ describe.each(hooks)('切换依赖时 callback 抛错：%s', (_name, useDerived)
     act(() => setId(2));
     await wait(600);
     expect(container.textContent).toBe('用户2');
-    // 更新 user 时，会先用之前的 callback 计算，所以可能会多请求
+    // 更新 user 时，会用之前的 callback 计算，所以可能会多请求
     expect(requests.length).toBeLessThanOrEqual(3);
     const { length } = requests;
     await wait(200);
@@ -227,13 +227,13 @@ describe.each(hooks)('切换依赖时 callback 抛错：%s', (_name, useDerived)
   }
 });
 
-describe('切换依赖时挂起，累积的数据不会丢失更新', () => {
-  const start = (React as any).startTransition;
-  const switches: [string, (callback: () => void) => void][] = [
-    ['普通切换', (callback) => act(callback)],
-    ...(start ? [['transition', start] as [string, (callback: () => void) => void]] : []),
-  ];
+const start = (React as any).startTransition;
+const switches: [string, (callback: () => void) => void][] = [
+  ['普通切换', (callback) => act(callback)],
+  ...(start ? [['transition', start] as [string, (callback: () => void) => void]] : []),
+];
 
+describe.each(hooks)('切换依赖时挂起，累积的数据不会丢失更新：%s', (name, useDerived) => {
   const renderRoom = (change: (callback: () => void) => void) => {
     const message = glue('m0');
     let setId: (id: number) => void = () => undefined;
@@ -241,7 +241,7 @@ describe('切换依赖时挂起，累积的数据不会丢失更新', () => {
     let ready = false;
     const promise = new Promise<void>((resolve) => { finish = resolve; });
     const Room = React.memo(({ id }: { id: number }) => {
-      const [list] = useDerivedState((state?: any) => {
+      const list = useDerived((state?: any) => {
         if (id === 2 && !ready) throw promise;
         return [...(Array.isArray(state) ? state : []), message()];
       }, [message, id]);
@@ -255,37 +255,110 @@ describe('切换依赖时挂起，累积的数据不会丢失更新', () => {
     const { container } = render(<App />);
     return {
       message,
-      text: () => container.querySelector('i')?.textContent,
+      // 切换依赖会重新计算，最后一条可能重复，这里只检查有没有丢失
+      list: () => (container.querySelector('i')?.textContent || '').split(',')
+        .filter((value, index, all) => all.indexOf(value) === index).join(),
       setId: (id: number) => change(() => setId(id)),
       finish: () => { ready = true; finish(); },
     };
   };
 
-  test.each(switches)('%s，挂起期间连续更新', async (_name, change) => {
-    const { message, text, setId, finish } = renderRoom(change);
+  // useDerivedStateWithModel 在页面提交后才写入 model，没有切换时，同一个任务中的多次更新也只计算最后一次
+  const intervals = name === 'useDerivedState' ? [0, 40] : [40];
+  const cases = switches.reduce<[string, number, (callback: () => void) => void][]>(
+    (all, [label, change]) => [...all, ...intervals.map((time) => [label, time, change] as [string, number, typeof change])], [],
+  );
+  const send = async (message: any, time: number) => {
+    for (const value of ['m1', 'm2', 'm3']) {
+      message(value);
+      if (time) await wait(time);
+    }
+    await wait(50);
+  };
+
+  test.each(cases)('%s，挂起期间连续更新，间隔 %d 毫秒', async (_name, time, change) => {
+    const { message, list, setId, finish } = renderRoom(change);
     await wait(30);
     setId(2);
     await wait(50);
-    ['m1', 'm2', 'm3'].forEach((value) => message(value));
-    await wait(50);
+    await send(message, time);
     finish();
     await wait(500);
-    // 切换后会重新计算一次
-    expect(text()).toBe('m0,m1,m2,m3,m3');
+    expect(list()).toBe('m0,m1,m2,m3');
   });
 
-  test.each(switches)('%s，放弃切换后连续更新', async (_name, change) => {
-    const { message, text, setId } = renderRoom(change);
+  test.each(cases)('%s，挂起期间连续更新后放弃切换，间隔 %d 毫秒', async (_name, time, change) => {
+    const { message, list, setId } = renderRoom(change);
+    await wait(30);
+    setId(2);
+    await wait(50);
+    await send(message, time);
+    setId(1);
+    await wait(400);
+    expect(list()).toBe('m0,m1,m2,m3');
+  });
+
+  test.each(cases)('%s，放弃切换后连续更新，间隔 %d 毫秒', async (_name, time, change) => {
+    const { message, list, setId } = renderRoom(change);
     await wait(30);
     setId(2);
     await wait(50);
     setId(1);
     await wait(400);
-    ['m1', 'm2', 'm3'].forEach((value) => message(value));
-    await wait(50);
-    expect(text()).toBe('m0,m1,m2,m3');
+    await send(message, time);
+    expect(list()).toBe('m0,m1,m2,m3');
   });
 });
+
+test.each(switches)('%s，同时更换传入的 model 和依赖并挂起，更新新的 model 后放弃切换，不会写进之前的 model', async (_name, change) => {
+  const owns: Record<string, any> = { a: glue<any>('own-a'), b: glue<any>('own-b') };
+  const models: Record<string, any> = { a: glue('a0'), b: glue('b0') };
+  let setId: (id: string) => void = () => undefined;
+  const promise = new Promise<void>(() => undefined);
+  const User = ({ id }: { id: string }) => (
+    <i>{useDerivedStateWithModel(owns[id], () => {
+      if (id === 'b') throw promise;
+      return models[id]();
+    }, [models[id]])[0]}</i>
+  );
+  const App = () => {
+    const [id, set] = useState('a');
+    setId = set;
+    return <React.Suspense fallback="加载中"><User id={id} /></React.Suspense>;
+  };
+  const { container } = render(<App />);
+  await wait(30);
+  change(() => setId('b'));
+  await wait(50);
+  owns.b('b-local');
+  await wait(50);
+  expect(owns.a()).toBe('a0');
+  change(() => setId('a'));
+  await wait(400);
+  expect(container.querySelector('i')?.textContent).toBe('a0');
+  expect(owns.a()).toBe('a0');
+  expect(owns.b()).toBe('b-local');
+});
+
+if (reactMajor < 18) {
+  test('更新 model 时同步渲染抛错，没有错误边界时，更新 model 的地方能收到错误', () => {
+    const spy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const prevent = (e: Event) => e.preventDefault();
+    window.addEventListener('error', prevent);
+    const model = glue({ id: 1 });
+    const App = () => {
+      const { id } = model();
+      return <>{useDerivedState(() => {
+        if (id === 2) throw new Error('切换失败');
+        return id;
+      }, [model, id])[0]}</>;
+    };
+    render(<App />);
+    expect(() => model({ id: 2 })).toThrow('切换失败');
+    window.removeEventListener('error', prevent);
+    spy.mockRestore();
+  });
+}
 
 test('依赖不是数组时不报错', () => {
   const model = glue('a0');
@@ -301,6 +374,30 @@ test('依赖不是数组时不报错', () => {
 });
 
 if (reactMajor >= 18) {
+  test('transition 挂起期间之前的 callback 报错时，由更新 model 的地方收到，旧的页面不变', async () => {
+    const model = glue<any>({ name: 'a0' });
+    const promise = new Promise<void>(() => undefined);
+    let setId: (id: number) => void = () => undefined;
+    const App = () => {
+      const [id, set] = useState(1);
+      setId = set;
+      return <>{useDerivedState(() => {
+        if (id === 2) throw promise;
+        return model().name;
+      }, [model, id])[0]}</>;
+    };
+    const { container } = render(<Boundary><React.Suspense fallback="加载中"><App /></React.Suspense></Boundary>);
+    await wait(30);
+    start(() => setId(2));
+    await wait(50);
+    expect(() => model(null)).toThrow();
+    await wait(50);
+    expect(container.textContent).toBe('a0');
+    model({ name: 'a1' });
+    await wait(50);
+    expect(container.textContent).toBe('a1');
+  });
+
   test('transition 中同时更换传入的 model 和依赖并挂起时，之前的依赖更新，旧的页面仍然会更新', async () => {
     const owns: Record<string, any> = { a: glue('own-a'), b: glue('own-b') };
     const models: Record<string, any> = { a: glue('a0'), b: glue(null) };
