@@ -6,7 +6,7 @@ import { act, reactMajor, render, renderHook } from '../utils/react';
 
 const wait = (time: number) => new Promise((resolve) => { setTimeout(resolve, time); });
 
-type Hook = (callback: () => any, deps: any[]) => [any, FemoModel<any>];
+type Hook = (callback: (state?: any) => any, deps: any[]) => [any, FemoModel<any>];
 const hooks: [string, Hook][] = [
   ['useDerivedState', (callback, deps) => {
     const [value, model] = useDerivedState(callback, deps);
@@ -103,7 +103,116 @@ describe.each(hooks)('移除依赖中的 model：%s', (_name, useDerived) => {
     expect(container.textContent).toBe('b0');
   });
 
+  test('切换时清空之前的 model，累积的数据不会重复', () => {
+    const models: Record<string, FemoModel<string[]>> = { a: glue(['a1']), b: glue(['b1']) };
+    const callback = jest.fn();
+    let setId: (id: string) => void = () => undefined;
+    const Child = ({ id }: { id: string }) => {
+      useLayoutEffect(() => () => { models[id]([]); }, [id]);
+      return null;
+    };
+    const App = () => {
+      const [id, set] = useState('a');
+      setId = set;
+      const [value] = useDerived((state?: any) => {
+        callback();
+        return [...(state || []), ...models[id]()];
+      }, [models[id]]);
+      return <>{value.join()}<Child id={id} /></>;
+    };
+    const { container } = render(<App />);
+    callback.mockClear();
+    act(() => setId('b'));
+    expect(callback).toHaveBeenCalledTimes(1);
+    expect(container.textContent?.match(/b1/g)).toHaveLength(1);
+  });
+
+  test('切换时更新之前的 model 后，手动写入派生 model 的数据不会被覆盖', () => {
+    const models = createModels();
+    let setId: (id: string) => void = () => undefined;
+    let derived: any;
+    const Child = ({ id, model }: { id: string; model: FemoModel<any> }) => {
+      useLayoutEffect(() => {
+        if (id !== 'b') return;
+        models.a('空');
+        model('手动');
+      }, [id]);
+      return null;
+    };
+    const App = () => {
+      const [id, set] = useState('a');
+      setId = set;
+      const [value, model] = useDerived(() => models[id](), [models[id]]);
+      derived = model;
+      return <>{value}<Child id={id} model={model} /></>;
+    };
+    const { container } = render(<App />);
+    act(() => setId('b'));
+    expect(container.textContent).toBe('手动');
+    expect(derived()).toBe('手动');
+  });
+
   if (reactMajor >= 18) {
+    // 不使用 transition，切换时显示加载中
+    const renderLoading = () => {
+      const models = createModels();
+      const renders: string[] = [];
+      let setId: (id: string) => void = () => undefined;
+      let finish: () => void = () => undefined;
+      const Lazy = React.lazy(() => new Promise<{ default: () => null }>((resolve) => {
+        finish = () => resolve({ default: () => null });
+      }));
+      const View = React.memo(({ id }: { id: string }) => {
+        const [value] = useDerived(() => models[id](), [models[id]]);
+        renders.push(`${id}:${value}`);
+        return <i>{value}</i>;
+      });
+      const App = () => {
+        const [id, set] = useState('a');
+        setId = set;
+        return <React.Suspense fallback="加载中"><View id={id} />{id === 'b' ? <Lazy /> : null}</React.Suspense>;
+      };
+      const { container } = render(<App />);
+      return {
+        models,
+        renders,
+        text: () => container.querySelector('i')?.textContent,
+        setId: (id: string) => act(() => setId(id)),
+        finish: () => finish(),
+      };
+    };
+
+    test('加载中返回后再次切换，显示最新的数据并继续更新', async () => {
+      const { models, text, setId, finish } = renderLoading();
+      setId('b');
+      await wait(30);
+      setId('a');
+      await wait(400);
+      models.b('b1');
+      await wait(30);
+
+      setId('b');
+      await wait(30);
+      finish();
+      await wait(500);
+      expect(text()).toBe('b1');
+      models.b('b2');
+      await wait(50);
+      expect(text()).toBe('b2');
+    });
+
+    test('加载中时之前的依赖更新，不会用它的数据渲染', async () => {
+      const { models, renders, text, setId, finish } = renderLoading();
+      setId('b');
+      await wait(30);
+      models.a('a1');
+      await wait(30);
+      finish();
+      await wait(500);
+      expect(text()).toBe('b0');
+      expect(renders).not.toContain('b:a1');
+    });
+
     const { startTransition } = React as any;
 
     const renderPending = () => {

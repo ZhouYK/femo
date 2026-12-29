@@ -8,8 +8,10 @@ import {isArray, isModel} from '../../tools';
 import useReattach from '../internalHooks/useReattach';
 import useServerRelease from '../internalHooks/useServerRelease';
 
-// 服务端使用 useLayoutEffect 会有警告。isServer 在运行期间不会变化
-const useCommitEffect = isServer ? useEffect : useLayoutEffect;
+// 服务端使用 useLayoutEffect 会有警告。服务端可能设置了全局的 window，所以还需要判断 document。
+// React Native 也没有 document，但是会挂载组件，需要使用 useLayoutEffect。判断条件在运行期间不会变化
+const isReactNative = typeof navigator !== 'undefined' && navigator.product === 'ReactNative';
+const useCommitEffect = isServer || (typeof document === 'undefined' && !isReactNative) ? useEffect : useLayoutEffect;
 
 const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (state: S) => S, deps: any[], callWhenInitial = true, keepSilent = false): [S] => {
   const modelRef = useRef<FemoModel<S> | undefined>(undefined);
@@ -79,8 +81,6 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   };
 
   const [map] = useState(() => new Map<FemoModel<any>, () => void>());
-  // 已经移除、但还没有解除监听的依赖触发过计算，此时用的是之前的 callback
-  const staleRef = useRef(false);
 
   const analyzeDeps = (ds: any[]) => {
     if (!isArray(ds) || detachedRef.current) return;
@@ -93,7 +93,12 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
         }
         // 绑定
         map.set(d, (d as FemoModel<any>).onChange(() => {
-          if (!cachedDeps.current.includes(d)) staleRef.current = true;
+          // 已经移除、但还没有解除监听。这里的 callback 可能是之前的，不能用来计算，只触发渲染：
+          // 如果页面仍然在使用这个依赖（比如 transition 挂起），渲染时会发现依赖不同，重新计算
+          if (!cachedDeps.current.includes(d)) {
+            refresh({});
+            return;
+          }
           callWhenChange(false);
         }))
         release(map.get(d) as () => void);
@@ -135,15 +140,14 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   // 每次提交都检查，不传依赖：渲染后 React 可能因为状态没有变化而不提交，之后的渲染会认为依赖没有变化，不再执行
   const committedDeps = cachedDeps.current;
   useCommitEffect(() => {
+    // 之后还有过没有提交的渲染，依赖已经不同。Suspense 重新显示内容时，会再次执行之前的 effect，
+    // 此时不能解除，否则之后的渲染会认为依赖没有变化，不再监听
+    if (cachedDeps.current !== committedDeps) return;
     Array.from(map.keys()).forEach((d) => {
       if (committedDeps.includes(d)) return;
       map.get(d)?.();
       map.delete(d);
     });
-    if (staleRef.current) {
-      staleRef.current = false;
-      callWhenChange(false);
-    }
   });
 
   // 需要放在下面更新 model 的 effect 之前，先补上期间的变更，避免用旧的值覆盖 model
