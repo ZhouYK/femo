@@ -1,11 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { defaultReducer } from '../../core/glue';
 import runtimeVar from '../../core/runtimeVar';
+import { isServer } from '../../core/serverRelease';
 import subscribe from '../../core/subscribe';
 import { Callback, FemoModel } from '../../../index';
 import {isArray, isModel} from '../../tools';
 import useReattach from '../internalHooks/useReattach';
 import useServerRelease from '../internalHooks/useServerRelease';
+
+// 服务端使用 useLayoutEffect 会有警告。isServer 在运行期间不会变化
+const useCommitEffect = isServer ? useEffect : useLayoutEffect;
 
 const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (state: S) => S, deps: any[], callWhenInitial = true, keepSilent = false): [S] => {
   const modelRef = useRef<FemoModel<S> | undefined>(undefined);
@@ -75,6 +79,8 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   };
 
   const [map] = useState(() => new Map<FemoModel<any>, () => void>());
+  // 已经移除、但还没有解除监听的依赖触发过计算，此时用的是之前的 callback
+  const staleRef = useRef(false);
 
   const analyzeDeps = (ds: any[]) => {
     if (!isArray(ds) || detachedRef.current) return;
@@ -87,6 +93,7 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
         }
         // 绑定
         map.set(d, (d as FemoModel<any>).onChange(() => {
+          if (!cachedDeps.current.includes(d)) staleRef.current = true;
           callWhenChange(false);
         }))
         release(map.get(d) as () => void);
@@ -121,6 +128,23 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
       }
     }
   }
+
+  // 解除已经移除的依赖的监听。
+  // 放在提交后，因为渲染可能被放弃（比如 transition 中挂起），此时页面显示的还是之前的依赖的数据。
+  // 用 layout effect，因为切换依赖时，经常会在 useEffect 中清空之前的 model，需要在这之前解除。
+  // 每次提交都检查，不传依赖：渲染后 React 可能因为状态没有变化而不提交，之后的渲染会认为依赖没有变化，不再执行
+  const committedDeps = cachedDeps.current;
+  useCommitEffect(() => {
+    Array.from(map.keys()).forEach((d) => {
+      if (committedDeps.includes(d)) return;
+      map.get(d)?.();
+      map.delete(d);
+    });
+    if (staleRef.current) {
+      staleRef.current = false;
+      callWhenChange(false);
+    }
+  });
 
   // 需要放在下面更新 model 的 effect 之前，先补上期间的变更，避免用旧的值覆盖 model
   useReattach(detachedRef, () => {

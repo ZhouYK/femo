@@ -1,5 +1,9 @@
 # 更新日志
 
+## 未发布
+
+- 修复 `useDerivedState`、`useDerivedStateWithModel` 的依赖移除或更换 model 后，之前的 model 更新时仍然会重新计算，导致显示错误的数据的问题（[#109](https://github.com/ZhouYK/femo/issues/109)）
+
 ## 3.4.1
 
 主要修复 `suspense.key` 不停地发起请求的问题，公开的 API 没有变化。使用 `suspense.key` 的项目升级前，请先看下面的 ⚠️。
