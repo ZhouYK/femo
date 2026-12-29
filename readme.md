@@ -802,6 +802,45 @@ const getUser = async () => {
 };
 ```
 
+页面上有多个错误边界，里面的组件都加载失败、反复重试时，有时点击重试不会重新请求，过几秒才恢复（[#120](https://github.com/ZhouYK/femo/issues/120)）。需要每次都重新请求时，在<strong>重试时更换 key</strong>：
+
+```jsx
+class Boundary extends React.Component {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  retry = () => {
+    this.props.onRetry();
+    this.setState({ failed: false });
+  };
+
+  render() {
+    return this.state.failed ? <button onClick={this.retry}>重试</button> : this.props.children;
+  }
+}
+
+const User = ({ id, attempt }) => {
+  const [user] = useModel(null, () => getUser(id), [id], { suspense: { key: `user-${id}-${attempt}` } });
+  if (!user) throw new Error('加载失败');
+  return <div>{user.name}</div>;
+};
+
+// 重试次数放在错误边界外面，放在里面时，组件报错后会丢失
+const UserCard = ({ id }) => {
+  const [attempt, setAttempt] = useState(0);
+  return (
+    <Boundary onRetry={() => setAttempt((n) => n + 1)}>
+      <Suspense fallback="加载中">
+        <User id={id} attempt={attempt} />
+      </Suspense>
+    </Boundary>
+  );
+};
+```
+
 在服务端渲染时使用，需要添加 <a href="#SuspenseProvider">SuspenseProvider</a>。
 
 > ⚠️ useSubscribe 已废弃，将在 4.0 移除。它在渲染时订阅，组件挂起时这次渲染会被丢弃，但订阅会残留，导致回调重复执行，组件卸载后也不会停止（[#75](https://github.com/ZhouYK/femo/issues/75)）。
