@@ -128,6 +128,7 @@ const useModel = <S = any, D = any>(initState: FemoModel<S> | S | (() => S), ser
 
   const [clonedModel, status] = useCloneModel(model, subscribeCallback, finalOptions);
 
+// 服务或模型更新可能在本次渲染期间抛出，嵌套渲染必须恢复上一层上下文。
   const { runtimeUpdateOrigin, runtimeUpdateOriginId } = runtimeVar;
   runtimeVar.runtimeUpdateOrigin = {
     updateType: 1,
