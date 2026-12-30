@@ -1,5 +1,22 @@
 # 更新日志
 
+## 3.4.5
+
+修复 React 16.8 到 16.13 不能引入 femo 的问题，并减小打包体积。功能和公开的 API 没有变化，可以直接升级。
+
+### 兼容性
+
+- 修复 React 16.8 到 16.13 引入 femo 时报错 `Cannot find module 'react/jsx-runtime'` 的问题（[#139](https://github.com/ZhouYK/femo/pull/139)）。React 16.14 及以上版本不受影响
+
+### 打包
+
+- 增加 `sideEffects`，构建工具可以去掉没有用到的代码（[#76](https://github.com/ZhouYK/femo/issues/76)）。引入了 femo 但没有使用时，之前会保留 7～9 KB（gzip 后约 3 KB）
+- `package.json` 中写明类型声明的位置（`types`）
+
+### 已知问题
+
+3.4.2、3.4.3 中列出的已知问题，除了 #125、#128 以外仍然存在。
+
 ## 3.4.4
 
 修复使用 `ReactDOM.render` 时派生状态可能死循环的问题，公开的 API 没有变化，可以直接升级。使用 `createRoot` 的项目不受影响。
