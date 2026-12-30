@@ -120,5 +120,10 @@
   ],
   "peerDependencies": {
     "react": ">=16.8.0"
+  },
+  "overrides": {
+    "jest-runner": {
+      "jest-worker": "~29.7.0"
+    }
   }
 }
