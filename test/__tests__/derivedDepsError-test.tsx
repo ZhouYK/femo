@@ -1580,6 +1580,93 @@ describe.each<[string, (callback: () => void) => void]>([
     expect(container.querySelector('i')?.textContent).toBe(list().join('，'));
   });
 
+  test.each([['空字符串', '' as any], ['相同的数组', [] as any]])('没有切换完成时继续切换，两个 model 的数据相等，不会写进其他 model 的结果：%s', async (_when, initial) => {
+    const message = glue('m0');
+    const list = glue<any>(initial);
+    const other = glue<any>(initial);
+    let ready = false;
+    let resolve: () => void = () => undefined;
+    const promise = new Promise<void>((r) => { resolve = r; });
+    let setId: (id: string) => void = () => undefined;
+    const Room = ({ id }: { id: string }) => {
+      const [value] = useDerivedStateWithModel<any>(id === 'b' ? other : list, (prev) => {
+        if (!ready && id === 'c') throw promise;
+        return prev.concat(`${id}:${message()};`);
+      }, [message, id], false);
+      return <i>{String(value)}</i>;
+    };
+    const Sibling = ({ id }: { id: string }) => {
+      if (id === 'b' && !ready) throw promise;
+      return null;
+    };
+    const App = () => {
+      const [id, set] = useState('a');
+      setId = set;
+      return <React.Suspense fallback="加载中"><Room id={id} /><Sibling id={id} /></React.Suspense>;
+    };
+    const { container } = render(<App />);
+    await wait(50);
+    batch(() => setId('b'));
+    await wait(50);
+    message('m1');
+    await wait(50);
+    batch(() => setId('c'));
+    await wait(50);
+    message('m2');
+    await wait(50);
+    ready = true;
+    resolve();
+    await wait(500);
+    expect(String(list())).not.toContain('b:m1');
+    expect(String(list())).toContain('c:m2');
+    expect(container.querySelector('i')?.textContent).toBe(String(list()));
+  });
+
+  test.each([['切换完成', true], ['放弃切换', false]])('挂起期间依赖更新，callback 再次抛出，不会重复，%s', async (_end, finished) => {
+    const message = glue('m0');
+    const user = glue('正常');
+    const list = glue<string[]>([]);
+    let ready = false;
+    let resolve: () => void = () => undefined;
+    const promise = new Promise<void>((r) => { resolve = r; });
+    let userReady = false;
+    let resolveUser: () => void = () => undefined;
+    const userPromise = new Promise<void>((r) => { resolveUser = r; });
+    let setId: (id: string) => void = () => undefined;
+    const Room = ({ id }: { id: string }) => {
+      const [value] = useDerivedStateWithModel<string[]>(list, (prev) => {
+        if (id === 'b' && !ready) throw promise;
+        if (user() === '加载' && !userReady) throw userPromise;
+        return [...prev, message()];
+      }, [message, user, id]);
+      return <i>{value.join('，')}</i>;
+    };
+    const App = () => {
+      const [id, set] = useState('a');
+      setId = set;
+      return <React.Suspense fallback="加载中"><Room id={id} /></React.Suspense>;
+    };
+    const { container } = render(<App />);
+    await wait(50);
+    batch(() => {
+      message('m1');
+      setId('b');
+    });
+    await wait(50);
+    // callback 抛出的 promise 会从更新的地方抛出
+    expect(() => user('加载')).toThrow();
+    await wait(50);
+    if (!finished) setId('a');
+    ready = true;
+    userReady = true;
+    resolveUser();
+    resolve();
+    await wait(500);
+    // React 17 中会重复，和之前一样
+    expect(list()).toEqual(reactMajor > 17 ? ['m0', 'm1'] : ['m0', 'm1', 'm1']);
+    expect(container.querySelector('i')?.textContent).toBe(list().join('，'));
+  });
+
   // React 17 中仍然会写进去：https://github.com/ZhouYK/femo/issues/127
   (reactMajor > 17 ? test : test.skip)('同时更换传入的 model，不会把之前的 model 的数据写进新的 model', async () => {
     const lists: Record<string, any> = { a: glue<string[]>([]), b: glue<string[]>([]) };
