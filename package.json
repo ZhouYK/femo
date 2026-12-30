@@ -12,6 +12,8 @@
   "license": "MIT",
   "main": "dist/cj/index.js",
   "module": "dist/es/index.js",
+  "types": "index.d.ts",
+  "sideEffects": false,
   "name": "femo",
   "publishConfig": {
     "access": "public"
@@ -67,6 +69,7 @@
     "prebuild": "concurrently \"npm run clean\" \"npm run test\"",
     "build": "concurrently -m 6 'npm:build:*'",
     "postbuild": "node scripts/checkUmd.cjs",
+    "check:package": "node scripts/checkPackage.cjs",
     "check:types": "node scripts/checkTypes.cjs 17 18 19",
     "test": "jest --no-cache --maxWorkers 2",
     "build:umd": "rollup --config rollup.config.js --environment NODE_ENV:production"
