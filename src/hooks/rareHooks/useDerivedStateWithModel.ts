@@ -46,6 +46,9 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   renderedRef.current = true;
   // 依赖更新后还没有提交
   const waitingRef = useRef(false);
+  // 最近一次依赖更新时的 model、它的数据，以及计算的结果。需要记录 model，因为不同 model 的数据可能相等。
+  // 结果需要单独记录：之后更换传入的 model 又换回来时，noticeChangeRef 可能已经是其他 model 的数据
+  const lastRef = useRef<{ model: FemoModel<S>; state: S; result: S } | undefined>(undefined);
   // 被 Suspense 隐藏，重新显示之前不会提交
   const hiddenRef = useRef(false);
   // 没有提交过的组件也不能写入：React 17 丢弃首次渲染的结果后（比如 StrictMode、挂起、报错），渲染时建立的监听还在，
@@ -133,6 +136,8 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     // 只有 deps 中的 model 才会是 false，这时允许刷新组件
     // 需要放在最后：React 17 可能会在这里同步渲染，要先写入最新的值
     if (!silent) {
+      const currentModel = modelRef.current as FemoModel<S>;
+      lastRef.current = { model: currentModel, state: currentModel(), result: noticeChangeRef.current };
       refresh({});
     }
   }, []);
@@ -144,7 +149,18 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
 
   const callWhenChange = (silent = true) => {
     // 结果还没有写入 model 时，从上一次的结果开始计算，避免累积的数据丢失更新
-    const s = callback(pendingRef.current ? noticeChangeRef.current : (modelRef.current as FemoModel<S>)());
+    let prev = pendingRef.current ? noticeChangeRef.current : (modelRef.current as FemoModel<S>)();
+    // 上一次依赖更新和切换在同一批，切换失败后，它的结果没有提交，也没有写入 model，也要从它开始计算。
+    // 等到依赖再次更新时才处理：没有再次更新时，恢复后会重新计算，提前写入会重复。
+    // 期间 model 的数据变了就不处理，以 model 为准。需要比较数据，因为 silent 更新不会通知。
+    // callback 可能会抛出，所以执行之前不能修改 ref
+    const last = lastRef.current;
+    if (!silent && failedRef.current && waitingRef.current && !writtenRef.current
+      && last && last.model === modelRef.current && last.model === committedModelRef.current
+      && Object.is(last.state, last.model())) {
+      prev = last.result;
+    }
+    const s = callback(prev);
     if (silent || keepSilentRef.current) {
       updateState(s, silent);
     } else if (!canWriteEarly) {
@@ -199,15 +215,21 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
           map.get(d)?.();
         }
         // 绑定
-        map.set(d, (d as FemoModel<any>).onChange(() => {
-          // 已经移除、但还没有解除监听。这里的 callback 可能是之前的，不能用来计算，只触发渲染：
-          // 如果页面仍然在使用这个依赖（比如 transition 挂起），渲染时会发现依赖不同，重新计算
-          if (!cachedDeps.current.includes(d)) {
-            refresh({});
-            return;
-          }
-          callWhenChange(false);
-        }))
+        const previousBindType = runtimeVar.runtimeBindType;
+        runtimeVar.runtimeBindType = 2;
+        try {
+          map.set(d, (d as FemoModel<any>).onChange(() => {
+            // 已经移除、但还没有解除监听。这里的 callback 可能是之前的，不能用来计算，只触发渲染：
+            // 如果页面仍然在使用这个依赖（比如 transition 挂起），渲染时会发现依赖不同，重新计算
+            if (!cachedDeps.current.includes(d)) {
+              refresh({});
+              return;
+            }
+            callWhenChange(false);
+          }))
+        } finally {
+          runtimeVar.runtimeBindType = previousBindType;
+        }
         release(map.get(d) as () => void);
       }
     }

@@ -1,6 +1,6 @@
 {
   "description": "frontend data management",
-  "version": "3.4.2",
+  "version": "3.4.4",
   "keywords": [
     "functional program",
     "frontend",
@@ -120,5 +120,10 @@
   ],
   "peerDependencies": {
     "react": ">=16.8.0"
+  },
+  "overrides": {
+    "jest-runner": {
+      "jest-worker": "~29.7.0"
+    }
   }
 }
