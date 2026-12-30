@@ -435,6 +435,17 @@ someModel.config({
 
 使用 merge 时，新数据会浅合并到当前数据（只对普通对象生效）；同时进行的多个 race 不会互相取消，结果会按照发出的顺序合并。
 
+在支持 `AbortController` 的浏览器中，设置 `abortOnRace: true` 后，`useModel` 会把 `AbortSignal` 作为第四个参数传给 service。将信号传给 `fetch` 就能取消被后续 race 取代的请求。
+
+```typescript
+const [users] = useModel<User[]>([], async (_state, _params, _indexes, signal) => {
+  const response = await fetch('/users?q=' + encodeURIComponent(query), { signal });
+  return response.json();
+}, [query], { abortOnRace: true });
+```
+
+此选项默认关闭，启用后适用于自动加载、手动 service 和 `useLocalService`。用 `isRaceError` 判断返回的错误是否来自竞态淘汰。真正的请求失败会保留原始错误。组件卸载时请求会继续执行，因为其他组件可能还在使用同一个 model。多个 service 调用返回同一个进行中的 promise 时，即使只有部分调用启用了取消，共享请求也会继续执行。服务端和缺少 `AbortController` 的环境会省略 signal。
+
 
 ## 搭配React
 
@@ -461,7 +472,7 @@ const [state, stateModelWithStatus, { service, loading, successful, error }] = u
 | 入参                                 | 含义                                                                               |
 |:-----------------------------------|:---------------------------------------------------------------------------------|
 | state(必传)                          | glue定义的模型 或者 S / () => S                                                        |
-| service(可选)                        | 形如: (state: S, params?: any, index?: number[]) => S \ Promise\<S>                |
+| service(可选)                        | 形如: (state: S, params?: any, index?: number[], signal?: AbortSignal) => S \ Promise\<S>                |
 | deps(可选)                           | 依赖数组，如有变化会去执行service更新model数据                                                    |        
 | <a href="#options">options(可选)</a> | 一些配置                                                                             |
 

@@ -41,7 +41,9 @@ export type GlueReturnFn<S> = {
 // index 为空数组表示是 hook 第一次执行 service;
 // index 里面有数字（这里的数字是对应的当前的deps数组索引），表示是依赖变化引起 service 执行；
 // 数字对应的就是变化了的元素的位置（不定长的 deps 先不考虑）
-export type Service<T, D = any> = (state: T, data?: D, index?: number[]) => Promise<T> | T;
+// 支持没有 DOM 类型定义的项目。
+type ServiceSignal = typeof globalThis extends { AbortController: new () => { signal: infer S } } ? S : undefined;
+export type Service<T, D = any> = (state: T, data?: D, index?: number[], signal?: ServiceSignal) => Promise<T> | T;
 
 export type Control<S = any> = FemoModel<ServiceControl<S>>
 // Service 与 LocalService 返回保持一致
@@ -84,6 +86,8 @@ export interface ServiceOptions<S = any> {
   onChange?: (nextState: S, prevState: S) => void; // 节点数据变更时向外通知，一般对组件外使用（组件内的有useDerivedxxx系列）
   onUpdate?: (nextState: S, prevState: S) => void; // 节点数据更新（state 不一定变了）时向外通知，一般对组件外使用
   autoLoad?: boolean; // 是否自动请求
+  /** 在浏览器中给 service 传入 AbortSignal，请求被 race 取代时取消。默认关闭。 */
+  abortOnRace?: boolean;
 }
 
 export type RaceFn<S> = {

@@ -11,6 +11,7 @@ import {
 import genRaceQueue, { errorFlags, promiseDeprecatedError } from './genRaceQueue';
 import { followSuccessor } from './raceFollow';
 import runtimeVar from './runtimeVar';
+import { cancelSupersededService, registerServiceRace, serviceWasCancelled } from './serviceCancellation';
 import subscribe, { callbackCount } from './subscribe';
 import { callbackToModelsMap, modelToCallbacksMap, modelToRacePromisesMap } from './unsubscribe';
 
@@ -49,17 +50,11 @@ const makeRacePromiseDeprecated = (promise: RacePromise, beginId: number | null)
     }
   }
   // 如果 beginId 存在，则只找有 originId 的 promise 且 beginId === originId 相同的置为失效；
-  if (typeof beginId === 'number') {
-    if (beginId === promise.originId) {
-      promise[promiseDeprecated] = true;
-      deprecatedByChain.add(promise);
-    }
-    return;
-  }
-  // 如果 beginId 不存在，则只找没有 originId 的 promise 置为失效
-  if (typeof promise.originId !== 'number') {
+  const matches = typeof beginId === 'number' ? beginId === promise.originId : typeof promise.originId !== 'number';
+  if (matches) {
     promise[promiseDeprecated] = true;
     deprecatedByChain.add(promise);
+    cancelSupersededService(promise);
   }
 }
 // 从统计中删除 race promise
@@ -161,6 +156,7 @@ function glue(...args: any[]) {
     ));
     races = async ? [item] : [];
     rq.push(value, flag);
+    pending.forEach(({ promise }) => cancelSupersededService(promise));
     // 直接调用 model.race 时，由被取代的组件自己结束 loading
     if (flag !== promiseDeprecated && pending.length) {
       followSuccessor(pending.map(({ promise }) => promise), async ? value : null, flag === promiseDeprecatedFromLocalServicePure);
@@ -340,6 +336,12 @@ function glue(...args: any[]) {
         deleteRacePromise(promise); // TODO 有问题
         deleteRace(promise);
 
+        if (serviceWasCancelled(promise)) {
+          rq.replace(promise);
+          depsClearCallback();
+          throw promiseDeprecatedError;
+        }
+
         // 如果冲突处理是 merge 策略，不用做竞态抛错处理，直接抛出原始错误信息
         if (glueConfig?.updatePolicy === GlueConflictPolicy.merge) {
           // merge 模式原位替换
@@ -355,6 +357,12 @@ function glue(...args: any[]) {
         // 有可能 promise 没有在 onChange 和 onUpdate 的回调中被失效，而是自己正常完结的
         deleteRacePromise(promise);
         deleteRace(promise);
+
+        if (serviceWasCancelled(promise)) {
+          rq.replace(promise);
+          depsClearCallback();
+          throw promiseDeprecatedError;
+        }
 
         // 如果冲突处理是 merge 策略，不做竞态判断
         if (glueConfig?.updatePolicy === GlueConflictPolicy.merge) {
@@ -507,6 +515,7 @@ function glue(...args: any[]) {
     // 标记只属于这一次 race，用完需要还原，不能影响回调和同步渲染中直接调用的其他 model.race
     if (realValueIsAsync) {
       tmp = fn(realValue, defaultReducer, mutedCallback);
+      registerServiceRace(realValue, tmp, () => glueConfig?.updatePolicy !== GlueConflictPolicy.merge);
       runtimeVar.runtimePromiseDeprecatedFlag = promiseDeprecated;
     } else {
       runtimeVar.runtimePromiseDeprecatedFlag = promiseDeprecated;

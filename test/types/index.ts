@@ -13,6 +13,12 @@ export const user: User = userModel();
 export const asyncUser: Promise<User> = userModel(getUser(1));
 export const raceUser: Promise<User> = userModel.race(getUser(1));
 
+export const useAbortableUser = (id: number) => useModel(userModel, (_state, _data, indexes, signal) => {
+  const options: RequestInit = { signal };
+  if (indexes?.length) return fetch('/users/' + id, options).then(() => getUser(id));
+  return getUser(id);
+}, [id], { abortOnRace: true });
+
 export const useUser = (id: number) => {
   const [state, model, { loading, service }] = useModel(userModel, () => getUser(id), [id], { suspense: { key: `user-${id}` } });
   const [localService, status] = useLocalService(service);

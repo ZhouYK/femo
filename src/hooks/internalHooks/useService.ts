@@ -7,9 +7,27 @@ import {
   pureServiceKey
 } from '../../core/constants';
 import { isRaceError } from '../../core/genRaceQueue';
+import { isServer } from '../../core/serverRelease';
+import { markUncancellableServiceResult, trackServiceRequest } from '../../core/serviceCancellation';
 import { CustomerPromise, SuspenseCache, useSuspenseCache } from '../../core/suspenseCache';
-import { depsDifferent, isAsync, isModel } from '../../tools';
+import { depsDifferent, isAsync, isModel, isPromise } from '../../tools';
 import { runtimePromiseDeprecatedVarAssignment } from './useCloneModel';
+
+const runService = <T, D>(
+  service: Service<T, D>, shouldAbort: boolean, args: [T, D?, number[]?],
+): Promise<T> | T => {
+  if (!shouldAbort || typeof AbortController !== 'function') {
+    const result = service(...args);
+    if (isPromise(result)) markUncancellableServiceResult(result as Promise<T>);
+    return result;
+  }
+
+  const [state, data, index] = args;
+  const controller = new AbortController();
+  const result = service(state, data, index, controller.signal);
+  if (!isPromise(result)) return result;
+  return trackServiceRequest(result as Promise<T>, controller);
+};
 
 const getDifferentIndex = (source: any[] = [], target: any[] = []) => {
   const sl = source.length;
@@ -112,13 +130,15 @@ const expireSuspenseCache = ({ promises, deps }: SuspenseCache, key: string) => 
 };
 
 const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, service?: Service<T, D>, deps?: any[], options?: ServiceOptions): [LocalService<T, D>] => {
-  const { suspenseKey, suspense, control, autoLoad, } = options || {};
+  const { suspenseKey, suspense, control, autoLoad, abortOnRace, } = options || {};
   const susKey = suspenseKey || suspense?.key;
   const suspenseCache = useSuspenseCache();
   const { type: cacheType, promises: cache, deps: cacheDeps } = suspenseCache;
   const depsRef = useRef<any[] | undefined>(deps);
-  const serviceRef = useRef(service);
-  serviceRef.current = service;
+  // SSR 可以共享一个 model，每个请求仍需要自己的原始 service 结果。
+  const shouldAbort = !!abortOnRace && !isServer && suspenseCache.retain;
+  const serviceRef = useRef({ service, shouldAbort });
+  serviceRef.current = { service, shouldAbort };
   const clonedModelRef = useRef(clonedModel);
   clonedModelRef.current = clonedModel;
   const modelRef = useRef(model);
@@ -129,8 +149,9 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
     const state = modelRef.current();
     // 如果没有传入 service 说明不应该由途径去更新 model，这就应该直接返回。为了和 race 的返回保持一致，所以这里就返回了一个 promise。并且由于没有走
     // model 的更新，所以不用担心异步竞争的问题
-    if (!serviceRef.current) return Promise.resolve(state);
-    const r = serviceRef.current?.(state, data);
+    const { current } = serviceRef;
+    if (!current.service) return Promise.resolve(state);
+    const r = runService(current.service, current.shouldAbort, [state, data]);
     return runtimePromiseDeprecatedVarAssignment(() => modelRef.current.race(r), promiseDeprecatedFromLocalServicePure)
   }, []);
 
@@ -138,8 +159,9 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
   const localServiceHasStatus = useCallback<LocalServiceWithPure<T>>((data) => {
     const state = clonedModelRef.current();
     // 同上
-    if (!serviceRef.current) return Promise.resolve(state);
-    const r = serviceRef.current?.(state, data);
+    const { current } = serviceRef;
+    if (!current.service) return Promise.resolve(state);
+    const r = runService(current.service, current.shouldAbort, [state, data]);
     // r 为非异步数据，不会引起 loading
     return runtimePromiseDeprecatedVarAssignment(() => (clonedModelRef.current.__race__ as RaceFn<T>)(r), promiseDeprecatedFromLocalService);
   }, []);
@@ -212,7 +234,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
     firstRenderFlagRef.current = false;
     // 只有开启了 autoLoad 才会去主动发请求
     if (autoLoad) {
-      const result = service(clonedModel(), undefined, []);
+      const result = runService(service, shouldAbort, [clonedModel(), undefined, []]);
       if (isAsync(result)) {
         if (susKey) {
           checkSuspenseCache(cacheType, susKey, result);
@@ -264,7 +286,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
     } else if (typeof service === 'function') {
         // 只有开启了 autoLoad 才会主动发请求
         if (autoLoad) {
-          const result = service(clonedModel(), undefined, getDifferentIndex(depsRef.current, deps));
+          const result = runService(service, shouldAbort, [clonedModel(), undefined, getDifferentIndex(depsRef.current, deps)]);
           if (isAsync(result)) {
             if (susPersist && susKey) checkSuspenseCache(cacheType, susKey, result);
             const p = clonedModel.race(result);
