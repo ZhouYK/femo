@@ -215,15 +215,21 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
           map.get(d)?.();
         }
         // 绑定
-        map.set(d, (d as FemoModel<any>).onChange(() => {
-          // 已经移除、但还没有解除监听。这里的 callback 可能是之前的，不能用来计算，只触发渲染：
-          // 如果页面仍然在使用这个依赖（比如 transition 挂起），渲染时会发现依赖不同，重新计算
-          if (!cachedDeps.current.includes(d)) {
-            refresh({});
-            return;
-          }
-          callWhenChange(false);
-        }))
+        const previousBindType = runtimeVar.runtimeBindType;
+        runtimeVar.runtimeBindType = 2;
+        try {
+          map.set(d, (d as FemoModel<any>).onChange(() => {
+            // 已经移除、但还没有解除监听。这里的 callback 可能是之前的，不能用来计算，只触发渲染：
+            // 如果页面仍然在使用这个依赖（比如 transition 挂起），渲染时会发现依赖不同，重新计算
+            if (!cachedDeps.current.includes(d)) {
+              refresh({});
+              return;
+            }
+            callWhenChange(false);
+          }))
+        } finally {
+          runtimeVar.runtimeBindType = previousBindType;
+        }
         release(map.get(d) as () => void);
       }
     }

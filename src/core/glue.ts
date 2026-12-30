@@ -11,7 +11,7 @@ import {
 import genRaceQueue, { errorFlags, promiseDeprecatedError } from './genRaceQueue';
 import { followSuccessor } from './raceFollow';
 import runtimeVar from './runtimeVar';
-import subscribe from './subscribe';
+import subscribe, { callbackCount } from './subscribe';
 import { callbackToModelsMap, modelToCallbacksMap, modelToRacePromisesMap } from './unsubscribe';
 
 export const defaultReducer = (_state: any, data: any) => data;
@@ -200,10 +200,17 @@ function glue(...args: any[]) {
 
         const onUpdateListenTypeCallback: Callback[] = [];
         const cbs = modelToCallbacksMap.get(fn) as Set<Callback>;
+        const callbackIdAtStart = callbackCount.num;
         if (!(Object.is(data, glueState))) {
           glueState = data;
           cbs?.forEach((callback) => {
             if (callback !== mutedCallback) {
+              // 只跳过本轮更新中由派生 hook 重新注册的依赖监听。
+              if (
+                callback.__bind_type === 2 &&
+                typeof callback.__id === 'number' &&
+                callback.__id >= callbackIdAtStart
+              ) return;
               if (callbackToModelsMap.has(callback)) {
                 if (isInvalidCallback(callback)) return;
                 if (isOnUpdateListenTypeCallback(callback)) {
