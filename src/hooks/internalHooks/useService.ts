@@ -155,6 +155,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
   const mountedRef = useRef(false);
   // 首次渲染使用的缓存
   const usedPromiseRef = useRef<CustomerPromise | undefined>(undefined);
+  const activeCacheRenderRef = useRef<CustomerPromise | undefined>(undefined);
 
   const susPersist = suspense?.persist;
   let depsIsDifferent = false;
@@ -177,6 +178,11 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
           clonedModel.silent(promise.data);
           promise.used = { model, state: model() };
           lastLoads.set(model, { key: susKey, state: model() });
+        } else if (!firstRenderFlagRef.current
+          && activeCacheRenderRef.current === promise
+          && !Object.is(promise.used?.state, model())) {
+          // 同一个 hook 在首次提交前再次执行，记录渲染期间对这份数据的同步处理结果。
+          promise.used = { model, state: model(), transformed: true };
         } else if (firstRenderFlagRef.current && !Object.is(promise.used?.state, model())) {
           // 首次渲染可能重试多次。等待期间，组件外的 model 被其他更新改变了（比如重置，或者加载了其他数据），不能确定缓存是否还有效，需要重新请求
           const last = lastLoads.get(model);
@@ -189,9 +195,21 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
             cache.delete(susKey);
             reloads = (promise.reloads ?? 0) + 1;
           }
+        } else if (firstRenderFlagRef.current && promise.used?.transformed) {
+          // React 丢弃了上一次渲染，按缓存的原始数据重新运行同步处理。
+          clonedModel.silent(promise.data);
+          promise.used = { model, state: model() };
         }
         if (firstRenderFlagRef.current && !reloads) {
           firstRenderFlagRef.current = false;
+          if (isFirstLoad) {
+            // 渲染中同步更新会立即重新执行 hook。跨任务的更新（例如隐藏的 Activity）不属于此次渲染。
+            const usedPromise = promise;
+            activeCacheRenderRef.current = usedPromise;
+            Promise.resolve().then(() => {
+              if (activeCacheRenderRef.current === usedPromise) activeCacheRenderRef.current = undefined;
+            });
+          }
         }
       } else if (promise.success === false) {
         // service 中对组件外的 model 使用了 race，被其他请求竞争掉了。这时没有数据，不能当作成功输出初始值

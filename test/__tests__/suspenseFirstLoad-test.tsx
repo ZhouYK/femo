@@ -25,8 +25,8 @@ const setup = (source: Source = '组件外的 model') => {
     return models[name];
   };
 
-  const useLoad = (name: string) => {
-    const [data] = useModel<any>(source === '组件外的 model' ? getModel(name) : null as any, () => {
+  const useRequest = (name: string) => {
+    return useModel<any>(source === '组件外的 model' ? getModel(name) : null as any, () => {
       requests[name] = requests[name] || [];
       const result = `[${name}${requests[name].length}]`;
       return new Promise((resolve, reject) => {
@@ -36,13 +36,14 @@ const setup = (source: Source = '组件外的 model') => {
         });
       });
     }, [], { suspense: { key: `${prefix}-${name}` } });
-    return String(data);
   };
 
+  const useLoad = (name: string) => String(useRequest(name)[0]);
   const Item = ({ name }: { name: string }) => <>{useLoad(name)}</>;
 
   return {
     Item,
+    useRequest,
     useLoad,
     getModel,
     settle: (name: string, error?: Error) => requests[name][requests[name].length - 1](error),
@@ -61,6 +62,111 @@ const mount = async (element: any) => {
 
 // React 19 会推迟替换 fallback
 const shown = () => wait(350);
+
+describe('首次加载后，在渲染时修改组件外的 model', () => {
+  ['同步的 service', '直接更新', '更新原始 model'].forEach((kind) => {
+    [1, 2, 3].forEach((size) => {
+      testConcurrent(kind + '，' + size + ' 个组件' + (size === 1 ? '，StrictMode' : ''), async () => {
+        const { useRequest, getModel, settle, counts } = setup();
+        const names = ['a', 'b', 'c'].slice(0, size);
+        const Service = ({ name }: { name: string }) => {
+          const [, model] = useRequest(name);
+          const [data] = useModel(model, (value) => '处理(' + value + ')', []);
+          return <>{data}</>;
+        };
+        const Direct = ({ name }: { name: string }) => {
+          const [data, model] = useRequest(name);
+          const target = kind === '直接更新' ? model : getModel(name);
+          if (String(data).startsWith('[')) target('处理(' + data + ')');
+          return <>{model()}</>;
+        };
+        const Write = kind === '同步的 service' ? Service : Direct;
+        const content = <React.Suspense fallback="加载中">{names.map((name) => <Write key={name} name={name} />)}</React.Suspense>;
+        const page = await mount(size === 1 ? <React.StrictMode>{content}</React.StrictMode> : content);
+        try {
+          for (const name of names) {
+            // eslint-disable-next-line no-await-in-loop
+            await settle(name);
+            // eslint-disable-next-line no-await-in-loop
+            await wait(50);
+          }
+          await shown();
+          expect(counts()).toBe(names.map((name) => name + '1').join(','));
+          expect(page.text()).toBe(names.map((name) => '处理([' + name + '0])').join(''));
+          names.forEach((name) => expect(getModel(name)()).toBe('处理([' + name + '0])'));
+        } finally {
+          page.unmount();
+        }
+      });
+    });
+  });
+
+  testConcurrent('同步处理之后、挂载之前有外部更新，仍然重新请求', async () => {
+    const { useRequest, getModel, Item, settle, counts } = setup();
+    const Reader = () => <>{String(useModel(getModel('a'))[0])}|</>;
+    const Content = () => {
+      const [, model] = useRequest('a');
+      const [data] = useModel(model, (value) => '处理(' + value + ')', []);
+      return <>{data}</>;
+    };
+    const page = await mount(<><Reader /><React.Suspense fallback="加载中"><Content /><Item name="b" /></React.Suspense></>);
+    try {
+      await settle('a');
+      await wait(50);
+      expect(getModel('a')()).toBe('处理([a0])');
+      act(() => { getModel('a')('其他更新'); });
+      await settle('b');
+      await wait(50);
+      expect(counts()).toBe('a2,b1');
+      await settle('a');
+      await shown();
+      expect(counts()).toBe('a2,b1');
+      expect(page.text()).toBe('处理([a1])|处理([a1])[b0]');
+      expect(getModel('a')()).toBe('处理([a1])');
+    } finally {
+      page.unmount();
+    }
+  });
+
+  const { Activity } = React as any;
+  (Activity ? test : test.skip)('隐藏的 Activity 不会把静默更新当成渲染时的写回', async () => {
+    const { useRequest, getModel, settle, counts } = setup();
+    const Content = () => {
+      const [data, model] = useRequest('a');
+      if (String(data).startsWith('[')) model('处理(' + data + ')');
+      return <>{model()}</>;
+    };
+    const content = () => <React.Suspense fallback="加载中"><Content /></React.Suspense>;
+    const hidden = () => <Activity mode="hidden"><main>{content()}</main></Activity>;
+    const first = render(hidden());
+    try {
+      await wait(500);
+      await settle('a');
+      await shown();
+      expect(first.container.textContent).toBe('处理([a0])');
+
+      getModel('a').silent('其他更新');
+      first.rerender(hidden());
+      await wait(100);
+      expect(first.container.textContent).toBe('其他更新');
+
+      const second = await mount(content());
+      try {
+        expect(second.text()).toBe('加载中');
+        expect(getModel('a')()).toBe('其他更新');
+        expect(counts()).toBe('a2');
+        await settle('a');
+        await shown();
+        expect(second.text()).toBe('处理([a1])');
+        expect(counts()).toBe('a2');
+      } finally {
+        second.unmount();
+      }
+    } finally {
+      first.unmount();
+    }
+  });
+});
 
 describe('首次加载时，同一个 Suspense 中有多个组件', () => {
   sources.forEach((source) => {
