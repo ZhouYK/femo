@@ -1,5 +1,5 @@
 import {useCallback, useRef, useState} from 'react';
-import { FemoModel, RacePromise, Service, ServiceOptions, ServiceStatus, UnsubCallback } from '../../index';
+import { FemoModel, LocalService, RacePromise, Service, ServiceOptions, ServiceStatus, UnsubCallback } from '../../index';
 import glue from '../core/glue';
 import runtimeVar from '../core/runtimeVar';
 import subscribe from '../core/subscribe';
@@ -124,15 +124,20 @@ const useModel = <S = any, D = any>(initState: FemoModel<S> | S | (() => S), ser
 
   const [clonedModel, status] = useCloneModel(model, subscribeCallback, finalOptions);
 
+  const { runtimeUpdateOrigin, runtimeUpdateOriginId } = runtimeVar;
   runtimeVar.runtimeUpdateOrigin = {
     updateType: 1,
     // 这里需要传引用：异步更新完成前可能重新绑定过，要用最新的 id 才能匹配到回调
     callbackIds: callbackIdsRef.current,
   };
   runtimeVar.runtimeUpdateOriginId = idState.id;
-  const [localService] = useService(model, clonedModel, service, deps, finalOptions);
-  runtimeVar.runtimeUpdateOrigin = null;
-  runtimeVar.runtimeUpdateOriginId = null;
+  let localService: LocalService<S, D>;
+  try {
+    [localService] = useService<S, D>(model, clonedModel, service, deps, finalOptions);
+  } finally {
+    runtimeVar.runtimeUpdateOrigin = runtimeUpdateOrigin;
+    runtimeVar.runtimeUpdateOriginId = runtimeUpdateOriginId;
+  }
 
   // 放在 useCloneModel 之后，这样能看到它恢复时对 model 的更新
   useReattach(detachedRef, () => {
