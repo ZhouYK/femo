@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useState } from 'react';
-import { flushSync } from 'react-dom';
+import { flushSync, unstable_batchedUpdates as batchedUpdates } from 'react-dom';
 import { glue, useDerivedState, useDerivedStateWithModel } from '../../src';
 import { modelToCallbacksMap } from '../../src/core/unsubscribe';
 import { act, reactMajor, render } from '../utils/react';
@@ -1390,4 +1390,110 @@ test('更新策略是 merge 时，挂起期间每次依赖更新只通知一次'
   await wait(50);
   expect(user()).toEqual({ name: '张三', status: '离线' });
   expect(onChange).toHaveBeenCalledTimes(1);
+});
+
+// https://github.com/ZhouYK/femo/issues/128
+describe.each<[string, (callback: () => void) => void]>([
+  ['普通切换', batchedUpdates],
+  ...((React as any).startTransition ? [['transition', (React as any).startTransition] as [string, any]] : []),
+])('依赖更新和切换在同一批，切换后挂起：%s', (_name, batch) => {
+  const renderRoom = async (getModel: (id: string) => any) => {
+    const message = glue('m0');
+    let ready = false;
+    let resolve: () => void = () => undefined;
+    const promise = new Promise<void>((r) => { resolve = r; });
+    let setId: (id: string) => void = () => undefined;
+    let refresh: (value: any) => void = () => undefined;
+    const Room = ({ id }: { id: string }) => {
+      const [value] = useDerivedStateWithModel<string[]>(getModel(id), (prev) => {
+        if (id === 'b' && !ready) throw promise;
+        return [...prev, message()];
+      }, [message, id]);
+      return <i>{value.join('，')}</i>;
+    };
+    const App = () => {
+      const [id, set] = useState('a');
+      [, refresh] = useState<any>();
+      setId = set;
+      return <React.Suspense fallback="加载中"><Room id={id} /></React.Suspense>;
+    };
+    const { container } = render(<App />);
+    await wait(50);
+    return {
+      message,
+      setId: (id: string) => setId(id),
+      refresh: () => refresh({}),
+      finish: async (finished: boolean) => {
+        if (finished) {
+          ready = true;
+          resolve();
+        } else setId('a');
+        await wait(500);
+      },
+      text: () => container.querySelector('i')?.textContent,
+    };
+  };
+
+  const cases = ['先更新依赖', '先切换'].flatMap((order) => [true, false].flatMap((finished) => [0, 1, 2].map((count) => (
+    [order, finished ? '切换完成' : '放弃切换', count, finished] as const
+  ))));
+  test.each(cases)('%s，%s，挂起期间更新 %s 次，不会丢失更新', async (order, _end, count, finished) => {
+    const list = glue<string[]>([]);
+    const room = await renderRoom(() => list);
+    batch(() => {
+      if (order === '先切换') room.setId('b');
+      room.message('m1');
+      if (order === '先更新依赖') room.setId('b');
+    });
+    await wait(50);
+    const expected = ['m0', 'm1'];
+    for (let i = 2; i < count + 2; i += 1) {
+      room.message(`m${i}`);
+      expected.push(`m${i}`);
+      // eslint-disable-next-line no-await-in-loop
+      await wait(30);
+    }
+    await room.finish(finished);
+    // 挂起期间更新过时，恢复后重新计算可能会重复，但是不能丢失。React 17 没有更新过也会重复
+    expect(Array.from(new Set(list()))).toEqual(expected);
+    if (!count && reactMajor > 17) expect(list()).toEqual(expected);
+    expect(room.text()).toBe(list().join('，'));
+  });
+
+  test.each([['马上更新依赖', false], ['重新渲染后再更新依赖', true]])('挂起期间用 silent 更新 model，%s，不会覆盖', async (_when, rerender) => {
+    const list = glue<string[]>([]);
+    const room = await renderRoom(() => list);
+    batch(() => {
+      room.message('m1');
+      room.setId('b');
+    });
+    await wait(50);
+    list.silent([...list(), 'S']);
+    if (rerender) {
+      room.refresh();
+      await wait(50);
+    }
+    room.message('m2');
+    await wait(50);
+    await room.finish(true);
+    expect(list()).toEqual(expect.arrayContaining(['m0', 'S', 'm2']));
+    expect(room.text()).toBe(list().join('，'));
+  });
+
+  // React 17 中仍然会写进去：https://github.com/ZhouYK/femo/issues/127
+  (reactMajor > 17 ? test : test.skip)('同时更换传入的 model，不会把之前的 model 的数据写进新的 model', async () => {
+    const lists: Record<string, any> = { a: glue<string[]>([]), b: glue<string[]>([]) };
+    const room = await renderRoom((id) => lists[id]);
+    batch(() => {
+      room.message('m1');
+      room.setId('b');
+    });
+    await wait(50);
+    room.message('m2');
+    await wait(50);
+    await room.finish(true);
+    expect(lists.b()).not.toContain('m0');
+    expect(lists.b()).toContain('m2');
+    expect(room.text()).toBe(lists.b().join('，'));
+  });
 });
