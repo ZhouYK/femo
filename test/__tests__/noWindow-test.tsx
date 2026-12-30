@@ -8,7 +8,7 @@ import {
   FemoModel, glue, useDerivedModel, useDerivedState, useDerivedStateWithModel, useModel, useSubscribe, SuspenseProvider,
 } from '../../src';
 import { pendingSet, serverReleaseConfig } from '../../src/core/serverRelease';
-import { callbackToModelsMap } from '../../src/core/unsubscribe';
+import unsubscribe, { callbackToModelsMap } from '../../src/core/unsubscribe';
 
 // 比用例中等待的时间短，确认挂载后的订阅不会被解除
 serverReleaseConfig.timeout = 20;
@@ -16,6 +16,7 @@ const wait = (time = 50) => new Promise((resolve) => { setTimeout(resolve, time)
 
 describe('commit without window', () => {
   let mount: (element: React.ReactElement) => { container: any; unmount: () => void };
+  const mounted = new Set<() => void>();
 
   beforeAll(() => {
     const { window } = new JSDOM('');
@@ -26,23 +27,34 @@ describe('commit without window', () => {
     /* eslint-disable global-require */
     const ReactDOM = require('react-dom');
     const createRoot = ReactDOM.render ? null : require('react-dom/client').createRoot;
+    // React 17 的 effect 是异步执行的，用 act 让它在挂载时一起执行
+    const run = React.version.startsWith('17.') ? require('react-dom/test-utils').act : (callback: () => void) => callback();
     /* eslint-enable global-require */
     // React 18 的 render 会有废弃的提示
     if (ReactDOM.render) jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    // 同步挂载并执行 effect：否则机器繁忙时，可能还没有挂载就到了解除订阅的时间
     mount = (element) => {
       const container = window.document.createElement('div');
-      if (createRoot) {
-        const root = createRoot(container);
-        // 同步挂载：否则机器繁忙时，可能还没有挂载就到了解除订阅的时间
-        ReactDOM.flushSync(() => root.render(element));
-        return { container, unmount: () => root.unmount() };
-      }
-      ReactDOM.render(element, container);
-      return { container, unmount: () => ReactDOM.unmountComponentAtNode(container) };
+      const root = createRoot?.(container);
+      const unmount = () => {
+        if (!mounted.delete(unmount)) return;
+        if (root) root.unmount();
+        else ReactDOM.unmountComponentAtNode(container);
+      };
+      mounted.add(unmount);
+      if (root) ReactDOM.flushSync(() => root.render(element));
+      else run(() => { ReactDOM.render(element, container); });
+      return { container, unmount };
     };
   });
   afterAll(() => { jest.restoreAllMocks(); });
-  afterEach(() => {
+  afterEach(async () => {
+    // 用例失败时来不及清理，在这里处理，避免影响后面的用例
+    if (mounted.size) {
+      mounted.forEach((unmount) => unmount());
+      await wait();
+      unsubscribe();
+    }
     expect(pendingSet.size).toBe(0);
     expect(callbackToModelsMap.size).toBe(0);
   });
