@@ -93,6 +93,33 @@ describe('SSR', () => {
     // 由 afterEach 检查
   });
 
+  test('a throwing service must not change the owner of the next chained race', async () => {
+    const source = glue(0);
+    const target = glue('initial');
+    let finish!: (value: string) => void;
+    let request!: Promise<unknown>;
+    const stop = source.onChange((value) => {
+      if (value === 1) {
+        const pending = new Promise<string>((resolve) => { finish = resolve; });
+        request = target.race(pending).catch(() => undefined);
+      }
+    });
+    const Page = () => {
+      useModel(0, () => { throw new Error('service failed'); }, []);
+      return null;
+    };
+    try {
+      await source.race(1);
+      expect(() => renderToString(<Page />)).toThrow('service failed');
+      await source.race(2);
+      finish('stale');
+      await request;
+      expect(target()).toBe('initial');
+    } finally {
+      stop();
+    }
+  });
+
   test('status and callbacks', () => {
     const calls: any[] = [];
     const model = glue(1);
