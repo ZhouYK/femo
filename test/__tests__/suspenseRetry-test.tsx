@@ -5,8 +5,8 @@ import { act, render } from '../utils/react';
 // 服务和缓存使用假时钟。每步留出时间让 React 重试挂起的组件。
 const step = 50;
 const realTimeout = setTimeout;
-const advance = async () => {
-  jest.advanceTimersByTime(step);
+const advance = async (ms = step) => {
+  jest.advanceTimersByTime(ms);
   await new Promise((resolve) => { realTimeout(resolve, 1); });
 };
 
@@ -21,7 +21,7 @@ class Boundary extends React.Component<{ name: string; children: React.ReactNode
   }
 }
 
-describe('不同错误边界中的请求交替失败（#120）', () => {
+describe('错误边界中的请求失败和重试（#120）', () => {
   // 整组用例共用一个时钟，避免 React 19 推迟显示 fallback 时看到时间倒退。
   beforeAll(() => {
     jest.useFakeTimers();
@@ -37,7 +37,7 @@ describe('不同错误边界中的请求交替失败（#120）', () => {
     const clicks = [0, 0];
     const nextClick = [0, 0];
     const Card = ({ index, time }: { index: number; time: number }) => {
-      const [data] = useModel<any>(null, () => {
+      const [data] = useModel<string | null>(null, () => {
         requests[index] += 1;
         return new Promise((resolve, reject) => {
           // 最后一次点击后恢复，确认两边都能显示新数据。
@@ -76,7 +76,7 @@ describe('不同错误边界中的请求交替失败（#120）', () => {
         await advance();
         if (container.textContent === '成功成功') break;
         [0, 1].forEach((index) => {
-          const button = container.querySelector<HTMLButtonElement>(`#retry-${index}`);
+          const button = document.getElementById(`retry-${index}`);
           if (!button) return;
           if (!nextClick[index]) nextClick[index] = t + retryAfter;
           if (t < nextClick[index]) return;
@@ -109,7 +109,7 @@ describe('不同错误边界中的请求交替失败（#120）', () => {
     const now = jest.spyOn(Date, 'now');
     let requests = 0;
     const Card = () => {
-      const [data] = useModel<any>(null, () => {
+      const [data] = useModel<string | null>(null, () => {
         requests += 1;
         if (requests > 1) return Promise.resolve('成功');
         return new Promise((_, reject) => { setTimeout(() => reject(new Error('失败')), 300); });
@@ -125,10 +125,14 @@ describe('不同错误边界中的请求交替失败（#120）', () => {
       <Boundary name="before-timer"><React.Suspense fallback="加载中"><Card /></React.Suspense></Boundary>,
     );
     try {
-      for (let t = 0; t < 2000 && !container.querySelector('button'); t += step) {
+      // 先让请求失败，再处理 React 的调度任务。总共只推进 50 毫秒，
+      // 即使调度延迟，100 毫秒的缓存清理定时器也不会先执行。
+      await advance(300);
+      for (let i = 0; i < 50 && !container.querySelector('button'); i += 1) {
         // eslint-disable-next-line no-await-in-loop
-        await advance();
+        await advance(1);
       }
+      expect(container.querySelector('button')).not.toBeNull();
       expect(requests).toBe(1);
       // 模拟主线程忙，点击排在定时器之前。
       now.mockReturnValue(Date.now() + 350);
@@ -136,6 +140,44 @@ describe('不同错误边界中的请求交替失败（#120）', () => {
       expect(requests).toBe(2);
     } finally {
       now.mockRestore();
+      unmount();
+    }
+  });
+
+  test.each([
+    [800, 2300, 0],
+    [1000, 1500, 0],
+    [800, 2300, 1000],
+  ])('同一 Suspense 中的两个错误边界都抛错时，不会一直请求（%i / %i 毫秒，父组件刷新间隔 %i）', async (a, b, interval) => {
+    const requests = [0, 0];
+    const Card = ({ index, time }: { index: number; time: number }) => {
+      const [data] = useModel<string | null>(null, () => {
+        requests[index] += 1;
+        return new Promise<never>((_, reject) => { setTimeout(() => reject(new Error('失败')), time); });
+      }, [], { suspense: { key: `retry-nested-${a}-${b}-${interval}-${index}` } });
+      if (!data) throw new Error('没有数据');
+      return <>{data}</>;
+    };
+    const page = () => (
+      <React.Suspense fallback="加载中">
+        <Boundary name="nested-0"><Card index={0} time={a} /></Boundary>
+        <Boundary name="nested-1"><Card index={1} time={b} /></Boundary>
+      </React.Suspense>
+    );
+    const { container, rerender, unmount } = render(page());
+    try {
+      for (let t = step; t <= 30000 && container.textContent !== '重试重试'; t += step) {
+        // eslint-disable-next-line no-await-in-loop
+        await advance();
+        if (interval && t % interval === 0) rerender(page());
+      }
+      expect(container.textContent).toBe('重试重试');
+      const settled = [...requests];
+      await advance(3000);
+      rerender(page());
+      expect(container.textContent).toBe('重试重试');
+      expect(requests).toEqual(settled);
+    } finally {
       unmount();
     }
   });

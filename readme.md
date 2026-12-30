@@ -843,7 +843,9 @@ const getUser = async () => {
 };
 ```
 
-首次请求失败后，如果调用 `useModel` 的组件因为没有数据而抛错，其他错误边界中的请求不会再让这次失败保留几秒（[#120](https://github.com/ZhouYK/femo/issues/120)）。为了让 React 完成重试渲染，失败结果仍会短暂保留（约 100 毫秒）。如果需要立即重新请求，或者使用的是 3.4.1、3.4.2，可以在<strong>重试时更换 key</strong>：
+首次请求失败后，如果调用 `useModel` 的组件自身因为没有数据而抛错，失败结果通常只保留约 100 毫秒，让 React 完成重试渲染（[#120](https://github.com/ZhouYK/femo/issues/120)）。如果多个组件在同一个 `Suspense` 中互相等待，失败结果可能会保留更久，避免一直重新请求。
+
+如果是子组件抛错，或者 React 同时重试多个独立组件，点击重试时仍可能读到上次的失败结果。需要每次点击都立即重新请求时，可以在<strong>重试时更换 key</strong>：
 
 ```jsx
 class Boundary extends React.Component {

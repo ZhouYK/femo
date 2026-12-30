@@ -54,6 +54,14 @@ const earlyRemovals = new Map<string, number>();
 // 组件外的 model 最近一次由哪个 key 的首次加载更新
 const lastLoads = new WeakMap<FemoModel<any>, { key: string; state: any; }>();
 
+// React 重试渲染时，若两次读取同一失败结果之间又发生了挂起，
+// 说明错误边界可能仍在等待兄弟组件。本身就存在的其他请求不影响判断。
+let suspensionVersion = 0;
+const suspend = (promise: CustomerPromise | undefined, firstLoad: boolean): never => {
+  if (firstLoad) suspensionVersion += 1;
+  throw promise;
+};
+
 const delayRun = (callback: () => void, time: number) => {
   const timer: any = setTimeout(callback, time);
   // 不阻止进程退出
@@ -103,18 +111,26 @@ const expireSuspenseCache = ({ promises, deps }: SuspenseCache, key: string, fir
     }
     removeEarly();
   };
-  // 如果组件能正常返回，会在下面的微任务执行前清除此标记。
+  // 先按独立抛错处理，重试渲染时如果发现还在互相等待，会清除此标记。
   if (firstLoad && promise.success === false) {
-    promise.failureExpiry = { remove: removeEarly };
+    promise.failureExpiry = { remove: removeEarly, suspensionVersion };
   }
   const start = () => {
     // 失败的结果只保留到 React 重试完，之后重新渲染（比如在错误边界中重试）需要重新请求
     if (promise.success === false) {
       // 在本次渲染结束后开始计时，组件抛错前的耗时不能算在 React 重试的时间内。
       const { failureDelay } = suspenseExpireConfig;
-      if (promise.failureExpiry) promise.failureExpiry.at = Date.now() + failureDelay;
-      const extensions = promise.failureExpiry ? 0 : removals;
-      delayRun(removeEarly, failureDelay * (4 ** extensions));
+      const delay = failureDelay * (4 ** removals);
+      if (promise.failureExpiry) {
+        promise.failureExpiry.at = Date.now() + failureDelay;
+        delayRun(() => {
+          // React 也可能让出主线程后才重试，此时才发现还在互相等待。
+          if (!promise.failureExpiry && removals) delayRun(removeEarly, delay - failureDelay);
+          else removeEarly();
+        }, failureDelay);
+      } else {
+        delayRun(removeEarly, delay);
+      }
     } else {
       delayRun(check, suspenseExpireConfig.delay);
     }
@@ -177,9 +193,18 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
 
   let promise = susKey && canUseCache ? cache.get(susKey) : undefined;
   // 主线程忙时，点击重试可能排在清理定时器之前。
-  if (promise?.failureExpiry?.at !== undefined && Date.now() >= promise.failureExpiry.at) {
-    promise.failureExpiry.remove();
-    promise = undefined;
+  const expiry = promise?.failureExpiry;
+  if (expiry?.at !== undefined) {
+    const { at } = expiry;
+    if (Date.now() >= at) {
+      expiry.remove();
+      promise = undefined;
+    } else {
+      // React 可能在让出主线程后再次同步调用组件多次。只在这一轮开始时
+      // 检查一次，不能因为组件本身渲染很慢就中途换成新的请求。
+      expiry.at = undefined;
+      Promise.resolve().then(() => { expiry.at = at; });
+    }
   }
   if (susKey && promise) {
     const dps = cacheDeps.get(susKey);
@@ -212,10 +237,14 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
       } else if (promise.success === false) {
         // 首次读到失败时让当前组件再渲染一次。组件正常返回后，React 会立即执行这次更新，
         // 即使同一 Suspense 中的其他组件还在等待，此时可以延长保留时间。
-        // 组件抛错时更新会被丢弃，仍按短延时清理，避免错误边界重试时读到上次的失败。
+        // 自身抛错时更新会被丢弃，但重试期间还挂起过其他组件时，仍要按原来的退避延长。
         if (isFirstLoad) {
-          if (checkingFailure && usedPromiseRef.current === promise) promise.failureExpiry = undefined;
-          else if (!promise.expiring && !checkingFailure) setCheckingFailure(true);
+          const waiting = promise.failureExpiry && promise.failureExpiry.suspensionVersion !== suspensionVersion;
+          if (waiting || (checkingFailure && usedPromiseRef.current === promise)) {
+            promise.failureExpiry = undefined;
+          } else if (!promise.expiring && !checkingFailure) {
+            setCheckingFailure(true);
+          }
         }
         // service 中对组件外的 model 使用了 race，被其他请求竞争掉了。这时没有数据，不能当作成功输出初始值
         if (cacheType === 'scoped' && isRaceError(promise.error)) {
@@ -225,7 +254,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
           firstRenderFlagRef.current = false;
         }
       } else {
-        throw promise;
+        suspend(promise, isFirstLoad);
       }
     }
   }
@@ -258,7 +287,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
           p.reloads = reloads;
           cache.set(susKey, p);
           cacheDeps.set(susKey, deps);
-          throw p
+          suspend(p, isFirstLoad);
         }
         // 这里更新了loading，会跳过当次渲染
         clonedModel.race(result);
@@ -272,7 +301,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
         } else if (promise?.success) {
           clonedModel.silent(promise.data);
         } else if (promise?.success === undefined ) {
-          throw promise;
+          suspend(promise, isFirstLoad);
         }
       } else {
         clonedModel.race(result);
