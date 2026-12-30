@@ -1,5 +1,9 @@
 # 更新日志
 
+## 未发布
+
+- 修复多个错误边界中的组件使用 `suspense.key` 加载失败后，交替点击重试有时不会重新请求的问题（[#120](https://github.com/ZhouYK/femo/issues/120)）
+
 ## 3.4.2
 
 修复 `useDerivedState`、`useDerivedStateWithModel` 切换依赖时的两个问题，公开的 API 没有变化。如果 callback 可能抛错，或者会累积数据（比如消息列表），升级前请先看下面的 ⚠️。

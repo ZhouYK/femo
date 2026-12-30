@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { FemoModel, LocalService, RaceFn, Service, ServiceOptions } from '../../../index';
 import {
   promiseDeprecatedFromLocalService,
@@ -62,7 +62,7 @@ const delayRun = (callback: () => void, time: number) => {
 
 // 缓存属于还没有提交的渲染时，不能马上删除，否则 React 重试时又要重新请求。
 // 但是那次渲染可能会被放弃，所以一段时间后还在就要清理，避免之后一直使用旧的结果。
-const expireSuspenseCache = ({ promises, deps }: SuspenseCache, key: string) => {
+const expireSuspenseCache = ({ promises, deps }: SuspenseCache, key: string, firstLoad = false) => {
   const promise = promises.get(key) as CustomerPromise;
   if (promise.expiring) return;
   promise.expiring = true;
@@ -103,10 +103,21 @@ const expireSuspenseCache = ({ promises, deps }: SuspenseCache, key: string) => 
     }
     removeEarly();
   };
+  // 如果组件能正常返回，会在下面的微任务执行前清除此标记。
+  if (firstLoad && promise.success === false) {
+    promise.failureExpiry = { remove: removeEarly };
+  }
   const start = () => {
     // 失败的结果只保留到 React 重试完，之后重新渲染（比如在错误边界中重试）需要重新请求
-    if (promise.success === false) delayRun(removeEarly, suspenseExpireConfig.failureDelay * (4 ** removals));
-    else delayRun(check, suspenseExpireConfig.delay);
+    if (promise.success === false) {
+      // 在本次渲染结束后开始计时，组件抛错前的耗时不能算在 React 重试的时间内。
+      const { failureDelay } = suspenseExpireConfig;
+      if (promise.failureExpiry) promise.failureExpiry.at = Date.now() + failureDelay;
+      const extensions = promise.failureExpiry ? 0 : removals;
+      delayRun(removeEarly, failureDelay * (4 ** extensions));
+    } else {
+      delayRun(check, suspenseExpireConfig.delay);
+    }
   };
   promise.then(start, start);
 };
@@ -153,19 +164,24 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
 
   const firstRenderFlagRef = useRef(true);
   const mountedRef = useRef(false);
+  const [checkingFailure, setCheckingFailure] = useState(false);
   // 首次渲染使用的缓存
   const usedPromiseRef = useRef<CustomerPromise | undefined>(undefined);
 
   const susPersist = suspense?.persist;
   let depsIsDifferent = false;
-  let promise: CustomerPromise | undefined;
   let reloads = 0;
   // 没有开启 persist 时，只有首次渲染会使用缓存。挂载后不能再读取或者删除，它可能属于其他正在加载的组件
   const canUseCache = susPersist || !mountedRef.current;
   const isFirstLoad = suspenseCache.retain && !mountedRef.current;
 
-  if (susKey && canUseCache && cache.has(susKey)) {
-    promise = cache.get(susKey) as CustomerPromise;
+  let promise = susKey && canUseCache ? cache.get(susKey) : undefined;
+  // 主线程忙时，点击重试可能排在清理定时器之前。
+  if (promise?.failureExpiry?.at !== undefined && Date.now() >= promise.failureExpiry.at) {
+    promise.failureExpiry.remove();
+    promise = undefined;
+  }
+  if (susKey && promise) {
     const dps = cacheDeps.get(susKey);
     depsIsDifferent = depsDifferent(dps, deps);
     if (!depsIsDifferent) {
@@ -194,6 +210,13 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
           firstRenderFlagRef.current = false;
         }
       } else if (promise.success === false) {
+        // 首次读到失败时让当前组件再渲染一次。组件正常返回后，React 会立即执行这次更新，
+        // 即使同一 Suspense 中的其他组件还在等待，此时可以延长保留时间。
+        // 组件抛错时更新会被丢弃，仍按短延时清理，避免错误边界重试时读到上次的失败。
+        if (isFirstLoad) {
+          if (checkingFailure && usedPromiseRef.current === promise) promise.failureExpiry = undefined;
+          else if (!promise.expiring && !checkingFailure) setCheckingFailure(true);
+        }
         // service 中对组件外的 model 使用了 race，被其他请求竞争掉了。这时没有数据，不能当作成功输出初始值
         if (cacheType === 'scoped' && isRaceError(promise.error)) {
           throw new Error(`femo: 服务端渲染时，suspense.key（${susKey}）的请求被其他请求竞争掉了。请不要在 service 中对组件外的 model 使用 race`);
@@ -300,7 +323,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
     } else if (isFirstLoad) {
       // 首次渲染不一定会提交：同一个 Suspense 中还有其他组件在等待时，这次渲染会被丢弃，组件的状态也不会保留。等挂载后再删除
       usedPromiseRef.current = cache.get(susKey);
-      expireSuspenseCache(suspenseCache, susKey);
+      expireSuspenseCache(suspenseCache, susKey, true);
     } else {
       cache.delete(susKey);
     }
