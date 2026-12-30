@@ -81,6 +81,40 @@ describe('commit without window', () => {
     await wait();
   });
 
+  test('useDerivedStateWithModel 依赖更新一次只通知一次', async () => {
+    const message = glue('m0');
+    const list = glue<string[]>([]);
+    const App = () => <>{useDerivedStateWithModel<string[]>(list, (prev) => [...prev, message()], [message])[0].join('，')}</>;
+    const { container, unmount } = mount(<App />);
+    await wait();
+    const onUpdate = jest.fn();
+    const off = list.onUpdate(onUpdate);
+    message('m1');
+    await wait();
+    message('m2');
+    await wait();
+    expect(container.textContent).toBe('m0，m1，m2');
+    expect(list()).toEqual(['m0', 'm1', 'm2']);
+    expect(onUpdate).toBeCalledTimes(2);
+    off();
+    unmount();
+    await wait();
+  });
+
+  test('useDerivedStateWithModel 卸载并清空 model 后，马上更新依赖，不会写回', async () => {
+    const message = glue('m0');
+    const list = glue<string[]>([]);
+    const App = () => <>{useDerivedStateWithModel<string[]>(list, (prev) => [...prev, message()], [message])[0].join('，')}</>;
+    const { unmount } = mount(<App />);
+    await wait();
+    expect(list()).toEqual(['m0']);
+    unmount();
+    list.reset();
+    message('m1');
+    await wait();
+    expect(list()).toEqual([]);
+  });
+
   test('useSubscribe', async () => {
     const model = glue(1);
     const calls: number[] = [];

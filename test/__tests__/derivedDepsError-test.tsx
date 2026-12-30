@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { glue, useDerivedState, useDerivedStateWithModel } from '../../src';
 import { modelToCallbacksMap } from '../../src/core/unsubscribe';
 import { act, reactMajor, render } from '../utils/react';
@@ -901,4 +902,492 @@ test.each([['兄弟组件仍然挂起', true], ['刚加载完', false]])('%s时�
   models.a('a1');
   await wait(50);
   expect(values()).toEqual(['a1', 'a1']);
+});
+
+// 挂起期间依赖先更新，然后直接更新传入的 model，两边的更新都不能丢失
+describe.each(switches)('切换依赖时挂起，期间直接更新传入的 model：%s', (_name, change) => {
+  const renderRoom = (getModel: (id: string) => any) => {
+    const message = glue('m0');
+    let ready = false;
+    let resolve: () => void = () => undefined;
+    const promise = new Promise<void>((r) => { resolve = r; });
+    let setId: (id: string) => void = () => undefined;
+    const Room = ({ id }: { id: string }) => {
+      const [value] = useDerivedStateWithModel<string[]>(getModel(id), (prev) => {
+        if (id === 'b' && !ready) throw promise;
+        return [...prev, message()];
+      }, [message, id]);
+      return <i>{value.join('，')}</i>;
+    };
+    const App = () => {
+      const [id, set] = useState('a');
+      setId = set;
+      return <React.Suspense fallback="加载中"><Room id={id} /></React.Suspense>;
+    };
+    const { container } = render(<App />);
+    return {
+      message,
+      change: (id: string) => change(() => setId(id)),
+      finish: () => { ready = true; resolve(); },
+      text: () => container.querySelector('i')?.textContent,
+    };
+  };
+
+  const updates: [string, (list: any) => void][] = [
+    ['list(...)', (list) => list([...list(), 'S'])],
+    ['list(函数)', (list) => list((prev: string[]) => [...prev, 'S'])],
+    ['list.silent(...)', (list) => list.silent([...list(), 'S'])],
+  ];
+  const cases = updates.flatMap(([name, update]) => [
+    [name, '切换完成', update, true] as const,
+    [name, '放弃切换', update, false] as const,
+  ]);
+
+  test.each(cases)('%s，%s后不会丢失更新', async (_update, _end, update, finished) => {
+    const list = glue<string[]>([]);
+    const room = renderRoom(() => list);
+    await wait(30);
+    room.change('b');
+    await wait(50);
+    room.message('m1');
+    await wait(50);
+    // 不等切换完成，已经写入 model
+    expect(list()).toContain('m1');
+    update(list);
+    await wait(50);
+    room.message('m2');
+    await wait(50);
+    if (finished) room.finish();
+    else room.change('a');
+    await wait(400);
+    // 重新计算可能会重复，但是不能丢失，顺序也不变
+    expect(Array.from(new Set(list()))).toEqual(['m0', 'm1', 'S', 'm2']);
+    expect(room.text()).toBe(list().join('，'));
+  });
+
+  test('同时更换传入的 model 时，之前的 callback 的结果不会写进新的 model', async () => {
+    const lists: Record<string, any> = { a: glue<string[]>([]), b: glue<string[]>([]) };
+    const room = renderRoom((id) => lists[id]);
+    await wait(30);
+    room.change('b');
+    await wait(50);
+    room.message('m1');
+    await wait(50);
+    expect(lists.b()).toEqual([]);
+    room.change('a');
+    await wait(400);
+    expect(lists.b()).toEqual([]);
+    expect(lists.a()).toContain('m1');
+    expect(room.text()).toBe(lists.a().join('，'));
+  });
+});
+
+// 消息列表自己没有挂起，挂起的是当前房间，页面同样不会提交
+describe.each(switches)('其他 hook 或者组件挂起时，累积的数据不会丢失更新：%s', (_name, change) => {
+  const layouts = ['同一个组件，消息在前', '同一个组件，消息在后', '兄弟组件', '父子组件'];
+  const cases = layouts.flatMap((layout) => [[layout, '切换完成', true] as const, [layout, '放弃切换', false] as const]);
+
+  test.each(cases)('%s，%s', async (layout, _end, finished) => {
+    const message = glue('m0');
+    const list = glue<string[]>([]);
+    const room = glue('');
+    let ready = false;
+    let resolve: () => void = () => undefined;
+    const promise = new Promise<void>((r) => { resolve = r; });
+    let setId: (id: string) => void = () => undefined;
+    const useList = () => useDerivedStateWithModel<string[]>(list, (prev) => [...prev, message()], [message])[0];
+    const useRoom = (id: string) => useDerivedStateWithModel(room, () => {
+      if (id === 'b' && !ready) throw promise;
+      return id;
+    }, [id])[0];
+    const Room = ({ id }: { id: string }) => <b>{useRoom(id)}</b>;
+    const List = ({ children }: { children?: React.ReactNode }) => <><i>{useList().join('，')}</i>{children}</>;
+    const ListFirst = ({ id }: { id: string }) => {
+      const value = useList();
+      return <><i>{value.join('，')}</i><b>{useRoom(id)}</b></>;
+    };
+    const RoomFirst = ({ id }: { id: string }) => {
+      const current = useRoom(id);
+      return <><i>{useList().join('，')}</i><b>{current}</b></>;
+    };
+    const contents: Record<string, (id: string) => React.ReactNode> = {
+      [layouts[0]]: (id) => <ListFirst id={id} />,
+      [layouts[1]]: (id) => <RoomFirst id={id} />,
+      [layouts[2]]: (id) => <><List /><Room id={id} /></>,
+      [layouts[3]]: (id) => <List><Room id={id} /></List>,
+    };
+    const App = () => {
+      const [id, set] = useState('a');
+      setId = set;
+      return <React.Suspense fallback="加载中">{contents[layout](id)}</React.Suspense>;
+    };
+    const { container } = render(<App />);
+    await wait(30);
+    change(() => setId('b'));
+    await wait(50);
+    message('m1');
+    await wait(50);
+    message('m2');
+    await wait(50);
+    list([...list(), 'S']);
+    await wait(50);
+    message('m3');
+    await wait(50);
+    if (finished) {
+      ready = true;
+      resolve();
+    } else {
+      change(() => setId('a'));
+    }
+    await wait(400);
+    // 重新计算可能会重复，但是不能丢失，顺序也不变
+    expect(Array.from(new Set(list()))).toEqual(['m0', 'm1', 'm2', 'S', 'm3']);
+    expect(container.querySelector('i')?.textContent).toBe(list().join('，'));
+    expect(container.querySelector('b')?.textContent).toBe(finished ? 'b' : 'a');
+  });
+});
+
+test('切换时抛出的是同一个 model 的请求，期间依赖更新，不会取消请求', async () => {
+  const message = glue('m0');
+  const list = glue<string[]>([]);
+  let setId: (id: string) => void = () => undefined;
+  let done: (value: string[]) => void = () => undefined;
+  let ready = false;
+  let request: Promise<any> | undefined;
+  const Room = ({ id }: { id: string }) => {
+    const [value] = useDerivedStateWithModel<string[]>(list, (prev) => {
+      if (id === 'b' && !ready) {
+        if (!request) request = list.race(() => new Promise<string[]>((r) => { done = r; })) as unknown as Promise<any>;
+        throw request;
+      }
+      return [...prev.filter((item) => item !== message()), message()];
+    }, [message, id]);
+    return <i>{value.join('，')}</i>;
+  };
+  const App = () => {
+    const [id, set] = useState('a');
+    setId = set;
+    return <React.Suspense fallback={<b>加载中</b>}><Room id={id} /></React.Suspense>;
+  };
+  const { container } = render(<App />);
+  await wait(30);
+  act(() => setId('b'));
+  await wait(50);
+  message('m1');
+  await wait(50);
+  ready = true;
+  done(['历史消息']);
+  await wait(400);
+  expect(container.querySelector('b')).toBe(null);
+  expect(container.querySelector('i')?.textContent).toBe('历史消息，m1');
+  expect(list()).toEqual(['历史消息', 'm1']);
+});
+
+test('挂起期间依赖更新后马上卸载并清空 model，不会写回之前的数据', async () => {
+  const message = glue('m0');
+  const list = glue<string[]>([]);
+  let setId: (id: string) => void = () => undefined;
+  const promise = new Promise<void>(() => undefined);
+  const Room = ({ id }: { id: string }) => {
+    const [value] = useDerivedStateWithModel<string[]>(list, (prev) => {
+      if (id === 'b') throw promise;
+      return [...prev, message()];
+    }, [message, id]);
+    return <i>{value.join('，')}</i>;
+  };
+  const App = () => {
+    const [id, set] = useState('a');
+    setId = set;
+    if (id === '') return null;
+    return <React.Suspense fallback="加载中"><Room id={id} /></React.Suspense>;
+  };
+  render(<App />);
+  await wait(30);
+  act(() => setId('b'));
+  await wait(50);
+  act(() => { message('m1'); });
+  act(() => setId(''));
+  list.reset();
+  await wait(100);
+  expect(list()).toEqual([]);
+});
+
+test('没有挂起时，依赖更新只通知一次', async () => {
+  const message = glue('m0');
+  const list = glue<string[]>([]);
+  const List = () => <i>{useDerivedStateWithModel<string[]>(list, (prev) => [...prev, message()], [message])[0].join('，')}</i>;
+  const { container } = render(<List />);
+  await wait(50);
+  const onUpdate = jest.fn();
+  list.onUpdate(onUpdate);
+  message('m1');
+  await wait(50);
+  message('m2');
+  await wait(100);
+  expect(container.querySelector('i')?.textContent).toBe('m0，m1，m2');
+  expect(onUpdate).toHaveBeenCalledTimes(2);
+});
+
+test('挂起期间写入 model 后，依赖变回原值并放弃切换，页面和 model 一致', async () => {
+  const models: Record<string, any> = { a: glue('a0'), b: glue('b0') };
+  const status = glue('在线');
+  const own = glue('');
+  let setId: (id: string) => void = () => undefined;
+  const promise = new Promise<void>(() => undefined);
+  const User = ({ id }: { id: string }) => {
+    const [value] = useDerivedStateWithModel(own, () => {
+      if (id === 'b') throw promise;
+      return `${models[id]()} ${status()}`;
+    }, [models[id], status]);
+    return <i>{value}</i>;
+  };
+  const App = () => {
+    const [id, set] = useState('a');
+    setId = set;
+    return <React.Suspense fallback="加载中"><User id={id} /></React.Suspense>;
+  };
+  const { container } = render(<App />);
+  await wait(30);
+  act(() => setId('b'));
+  await wait(50);
+  // 每次只等待微任务，放弃切换前不会重新渲染
+  const updates = [() => models.a('a1'), () => status('离线'), () => status('在线'), () => models.a('a0')];
+  for (let i = 0; i < updates.length; i += 1) {
+    updates[i]();
+    // eslint-disable-next-line no-await-in-loop
+    await Promise.resolve();
+  }
+  act(() => setId('a'));
+  await wait(400);
+  expect(container.querySelector('i')?.textContent).toBe('a0 在线');
+  expect(own()).toBe('a0 在线');
+});
+
+// React 17 丢弃首次渲染的结果后，渲染时建立的监听还在，使用的是当时的 callback 和依赖
+describe.each(['正常', 'StrictMode', '挂起', '报错'])('首次渲染的结果被丢弃后，不会写入 model：%s', (kind) => {
+  let spy: jest.SpyInstance;
+  const prevent = (e: Event) => e.preventDefault();
+  beforeEach(() => {
+    spy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    window.addEventListener('error', prevent);
+  });
+  afterEach(() => {
+    spy.mockRestore();
+    window.removeEventListener('error', prevent);
+  });
+
+  // 首次渲染被丢弃，之后恢复正常
+  const renderPage = async (Content: React.ComponentType<{ id: string }>) => {
+    let ready = kind === '正常' || kind === 'StrictMode';
+    let resolve: () => void = () => undefined;
+    const promise = new Promise<void>((r) => { resolve = r; });
+    let setId: (id: string) => void = () => undefined;
+    const Page = ({ id }: { id: string }) => {
+      // 直接调用，和 hook 在同一个组件中
+      const content = Content({ id });
+      if (!ready) {
+        if (kind === '报错') throw new Error('首次渲染报错');
+        throw promise;
+      }
+      return content as React.ReactElement;
+    };
+    const App = () => {
+      const [id, set] = useState('a');
+      setId = set;
+      if (id === '') return null;
+      return <Boundary><React.Suspense fallback="加载中"><Page id={id} /></React.Suspense></Boundary>;
+    };
+    const Mode = kind === 'StrictMode' ? React.StrictMode : React.Fragment;
+    const { container } = render(<Mode><App /></Mode>);
+    await wait(30);
+    ready = true;
+    resolve();
+    await wait(30);
+    const retry = container.querySelector('button');
+    if (retry) act(() => retry.click());
+    // React 会间隔一段时间才显示挂起的内容
+    await wait(600);
+    return { text: () => container.querySelector('i')?.textContent, setId: (id: string) => act(() => setId(id)) };
+  };
+
+  test('切换依赖后，不会显示之前的数据', async () => {
+    const users: Record<string, any> = { a: glue('张三'), b: glue('李四') };
+    const status = glue('在线');
+    const own = glue('');
+    const { text, setId } = await renderPage(({ id }) => {
+      const [value] = useDerivedStateWithModel(own, () => `${users[id]()} ${status()}`, [users[id], status]);
+      return <i>{value}</i>;
+    });
+    expect(text()).toBe('张三 在线');
+    setId('b');
+    await wait(30);
+    status('离线');
+    await wait(50);
+    expect(text()).toBe('李四 离线');
+    expect(own()).toBe('李四 离线');
+    users.a('张三改名');
+    await wait(50);
+    expect(text()).toBe('李四 离线');
+    expect(own()).toBe('李四 离线');
+  });
+
+  test('卸载并清空 model 后，不会写回', async () => {
+    const message = glue('m0');
+    const list = glue<string[]>([]);
+    const { setId } = await renderPage(() => {
+      const [value] = useDerivedStateWithModel<string[]>(list, (prev) => [...prev, message()], [message]);
+      return <i>{value.join('，')}</i>;
+    });
+    setId('');
+    await wait(30);
+    list.reset();
+    message('m1');
+    await wait(50);
+    expect(list()).toEqual([]);
+  });
+});
+
+// 不使用 act：React 18 要过一会才渲染，而且不会马上显示 fallback
+const plain = (fn: () => void) => fn();
+const transition: typeof plain = (React as any).startTransition ?? plain;
+test.each([
+  ['普通更新', plain, plain],
+  ['transition 中切换', transition, plain],
+  ['transition 中切换和更新依赖', transition, transition],
+])('切换挂起，还没有显示 fallback 时，不会丢失依赖的更新：%s', async (_name, change, update) => {
+  const message = glue('m0');
+  const list = glue<string[]>([]);
+  let ready = false;
+  let resolve: () => void = () => undefined;
+  const promise = new Promise<void>((r) => { resolve = r; });
+  let setId: (id: string) => void = () => undefined;
+  const Room = ({ id }: { id: string }) => {
+    const [value] = useDerivedStateWithModel<string[]>(list, (prev) => {
+      if (id === 'b' && !ready) throw promise;
+      return [...prev, message()];
+    }, [message, id]);
+    return <i>{value.join('，')}</i>;
+  };
+  const App = () => {
+    const [id, set] = useState('a');
+    setId = set;
+    return <React.Suspense fallback="加载中"><Room id={id} /></React.Suspense>;
+  };
+  const { container } = render(<App />);
+  // 离上一次显示内容超过一定时间后，React 19 才会马上处理挂起
+  await wait(600);
+  change(() => setId('b'));
+  await wait(100);
+  update(() => { message('m1'); });
+  await wait(100);
+  update(() => { message('m2'); });
+  await wait(100);
+  list([...list(), 'S']);
+  await wait(50);
+  ready = true;
+  resolve();
+  await wait(800);
+  // 重新计算可能会重复，但是不能丢失
+  expect(Array.from(new Set(list()))).toEqual(['m0', 'm1', 'm2', 'S']);
+  expect(container.querySelector('i')?.textContent).toBe(list().join('，'));
+});
+
+// React 18 移除已经隐藏的组件时，useEffect 的 cleanup 可能要过一会才执行
+test.each([
+  ['自己挂起，普通更新', true, plain],
+  ['自己挂起，transition', true, transition],
+  ['兄弟组件挂起，普通更新', false, plain],
+  ['兄弟组件挂起，transition', false, transition],
+])('挂起时离开页面并清空 model，之后依赖更新，不会写入：%s', async (_name, self, change) => {
+  const message = glue('m0');
+  const list = glue<string[]>([]);
+  let setId: (id: string) => void = () => undefined;
+  const promise = new Promise<void>(() => undefined);
+  const Pending = ({ id }: { id: string }) => {
+    if (!self && id === 'b') throw promise;
+    return null;
+  };
+  const Room = ({ id }: { id: string }) => {
+    const [value] = useDerivedStateWithModel<string[]>(list, (prev) => {
+      if (self && id === 'b') throw promise;
+      return [...prev, message()];
+    }, self ? [message, id] : [message]);
+    return <i>{value.join('，')}</i>;
+  };
+  const App = () => {
+    const [id, set] = useState('a');
+    setId = set;
+    useLayoutEffect(() => {
+      if (id !== '') return;
+      list.reset();
+      // 提交的耗时较长时，React 会延后执行 useEffect 的 cleanup
+      const start = performance.now();
+      while (performance.now() - start < 20);
+      Promise.resolve().then(() => { message('m1'); });
+    }, [id]);
+    if (id === '') return null;
+    return <React.Suspense fallback="加载中"><Room id={id} /><Pending id={id} /></React.Suspense>;
+  };
+  render(<App />);
+  await wait(30);
+  act(() => setId('b'));
+  await wait(50);
+  change(() => setId(''));
+  await wait(100);
+  expect(message()).toBe('m1');
+  expect(list()).toEqual([]);
+});
+
+test('依赖更新后又设置相同的 state，不会重复通知', async () => {
+  const message = glue('m0');
+  const list = glue<string[]>([]);
+  let setValue: (value: number) => void = () => undefined;
+  const List = () => {
+    const [, set] = useState(0);
+    setValue = set;
+    return <i>{useDerivedStateWithModel<string[]>(list, (prev) => [...prev, message()], [message])[0].join('，')}</i>;
+  };
+  const { container } = render(<List />);
+  await wait(50);
+  const onUpdate = jest.fn();
+  list.onUpdate(onUpdate);
+  for (let i = 1; i < 4; i += 1) {
+    flushSync(() => { message(`m${i}`); });
+    // React 会再执行一次组件，但是不提交
+    flushSync(() => setValue(0));
+    // eslint-disable-next-line no-await-in-loop
+    await wait(30);
+  }
+  expect(container.querySelector('i')?.textContent).toBe('m0，m1，m2，m3');
+  expect(onUpdate).toHaveBeenCalledTimes(3);
+});
+
+test('更新策略是 merge 时，挂起期间每次依赖更新只通知一次', async () => {
+  const status = glue('在线');
+  const user = glue<Record<string, any>>({ name: '张三' });
+  user.config({ updatePolicy: 'merge' } as any);
+  const promise = new Promise<void>(() => undefined);
+  let setId: (id: string) => void = () => undefined;
+  const User = ({ id }: { id: string }) => {
+    const [value] = useDerivedStateWithModel<Record<string, any>>(user, () => {
+      if (id === 'b') throw promise;
+      return { status: status() };
+    }, [status, id]);
+    return <i>{`${value.name} ${value.status}`}</i>;
+  };
+  const App = () => {
+    const [id, set] = useState('a');
+    setId = set;
+    return <React.Suspense fallback="加载中"><User id={id} /></React.Suspense>;
+  };
+  render(<App />);
+  await wait(50);
+  act(() => setId('b'));
+  await wait(50);
+  const onChange = jest.fn();
+  user.onChange(onChange);
+  status('离线');
+  await wait(50);
+  expect(user()).toEqual({ name: '张三', status: '离线' });
+  expect(onChange).toHaveBeenCalledTimes(1);
 });
