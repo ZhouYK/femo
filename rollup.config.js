@@ -22,6 +22,8 @@ export default {
   plugins: [
     rollupTypescript({
       tsconfig: './tsconfig.json',
+      // 插件默认的写法 **/*.ts+(|x) 在 picomatch 2.3.2 中匹配不到文件
+      include: ['**/*.{ts,tsx}'],
     }),
     commonjs(),
     resolve(),

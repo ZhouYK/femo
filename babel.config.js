@@ -8,7 +8,7 @@ module.exports = (api) => {
         modules: isCj ? 'commonjs' : false,
       }],
       ['@babel/preset-react', {
-        runtime: 'automatic',
+        runtime: 'classic', // automatic 会引用 react/jsx-runtime，React 16.14 之前没有这个文件
       }],
     ],
     plugins: ['@babel/plugin-transform-runtime'],

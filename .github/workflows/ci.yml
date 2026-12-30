@@ -53,3 +53,4 @@ jobs:
       - run: npm run check:types
       # prebuild 会先运行一遍测试
       - run: npm run build
+      - run: npm run check:package
