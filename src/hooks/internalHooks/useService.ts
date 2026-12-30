@@ -7,7 +7,7 @@ import {
   pureServiceKey
 } from '../../core/constants';
 import { isRaceError } from '../../core/genRaceQueue';
-import { CustomerPromise, SuspenseCache, useSuspenseCache } from '../../core/suspenseCache';
+import { CacheReadToken, CustomerPromise, SuspenseCache, useSuspenseCache } from '../../core/suspenseCache';
 import { depsDifferent, isAsync, isModel } from '../../tools';
 import { runtimePromiseDeprecatedVarAssignment } from './useCloneModel';
 
@@ -53,6 +53,8 @@ export const suspenseExpireConfig = {
 const earlyRemovals = new Map<string, number>();
 // 组件外的 model 最近一次由哪个 key 的首次加载更新
 const lastLoads = new WeakMap<FemoModel<any>, { key: string; state: any; }>();
+
+export type CacheReader = { id: number; mounted: boolean; token?: CacheReadToken; };
 
 const delayRun = (callback: () => void, time: number) => {
   const timer: any = setTimeout(callback, time);
@@ -111,7 +113,7 @@ const expireSuspenseCache = ({ promises, deps }: SuspenseCache, key: string) => 
   promise.then(start, start);
 };
 
-const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, service?: Service<T, D>, deps?: any[], options?: ServiceOptions): [LocalService<T, D>] => {
+const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, reader: CacheReader, service?: Service<T, D>, deps?: any[], options?: ServiceOptions): [LocalService<T, D>] => {
   const { suspenseKey, suspense, control, autoLoad, } = options || {};
   const susKey = suspenseKey || suspense?.key;
   const suspenseCache = useSuspenseCache();
@@ -152,24 +154,24 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
 
 
   const firstRenderFlagRef = useRef(true);
-  const mountedRef = useRef(false);
   // 首次渲染使用的缓存
   const usedPromiseRef = useRef<CustomerPromise | undefined>(undefined);
-  const activeCacheRenderRef = useRef<CustomerPromise | undefined>(undefined);
 
   const susPersist = suspense?.persist;
   let depsIsDifferent = false;
   let promise: CustomerPromise | undefined;
   let reloads = 0;
   // 没有开启 persist 时，只有首次渲染会使用缓存。挂载后不能再读取或者删除，它可能属于其他正在加载的组件
-  const canUseCache = susPersist || !mountedRef.current;
-  const isFirstLoad = suspenseCache.retain && !mountedRef.current;
+  const canUseCache = susPersist || !reader.mounted;
+  const isFirstLoad = suspenseCache.retain && !reader.mounted;
+  reader.token = undefined;
 
   if (susKey && canUseCache && cache.has(susKey)) {
     promise = cache.get(susKey) as CustomerPromise;
     const dps = cacheDeps.get(susKey);
     depsIsDifferent = depsDifferent(dps, deps);
     if (!depsIsDifferent) {
+      if (isFirstLoad) reader.token = promise.readToken;
       if (promise.success) {
         // 如果是useIndividualModel或者在发生throw的组件中生成的model，会在初始Suspense完成后完全重新生成（发生Suspense组件的特性：会恢复到throw前状态，再次尝试执行）
         // 所以这里需要将最后的data静默更新到model中去
@@ -179,7 +181,8 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
           promise.used = { model, state: model() };
           lastLoads.set(model, { key: susKey, state: model() });
         } else if (!firstRenderFlagRef.current
-          && activeCacheRenderRef.current === promise
+          && reader.token?.active?.id === reader.id
+          && reader.token?.active?.model === model
           && !Object.is(promise.used?.state, model())) {
           // 同一个 hook 在首次提交前再次执行，记录渲染期间对这份数据的同步处理结果。
           promise.used = { model, state: model(), transformed: true };
@@ -193,6 +196,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
             lastLoads.set(model, { key: susKey, state: model() });
           } else {
             cache.delete(susKey);
+            reader.token = undefined;
             reloads = (promise.reloads ?? 0) + 1;
           }
         } else if (firstRenderFlagRef.current && promise.used?.transformed) {
@@ -202,12 +206,14 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
         }
         if (firstRenderFlagRef.current && !reloads) {
           firstRenderFlagRef.current = false;
-          if (isFirstLoad) {
-            // 渲染中同步更新会立即重新执行 hook。跨任务的更新（例如隐藏的 Activity）不属于此次渲染。
+          const token = reader.token;
+          if (token) {
             const usedPromise = promise;
-            activeCacheRenderRef.current = usedPromise;
+            // 只在本轮渲染中标记读取者。过了这一轮，外部更新照常通知。
+            const active = { model, id: reader.id };
+            token.active = active;
             Promise.resolve().then(() => {
-              if (activeCacheRenderRef.current === usedPromise) activeCacheRenderRef.current = undefined;
+              if (usedPromise?.readToken === token && token.active === active) token.active = undefined;
             });
           }
         }
@@ -253,6 +259,10 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
           p.reloads = reloads;
           cache.set(susKey, p);
           cacheDeps.set(susKey, deps);
+          if (isFirstLoad) {
+            p.readToken = {};
+            reader.token = p.readToken;
+          }
           throw p
         }
         // 这里更新了loading，会跳过当次渲染
@@ -325,7 +335,8 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
   }
 
   useEffect(() => {
-    mountedRef.current = true;
+    reader.mounted = true;
+    reader.token = undefined;
     earlyRemovals.delete(susKey as string);
     if (usedPromiseRef.current && cache.get(susKey as string) === usedPromiseRef.current) {
       cache.delete(susKey as string);
