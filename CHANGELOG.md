@@ -5,6 +5,8 @@
 - 修复 React 18、19 中，`useDerivedStateWithModel` 的依赖更新和切换在同一批，切换时 callback 抛出 promise，期间依赖再次更新，累积的数据丢失同一批中的更新的问题（[#128](https://github.com/ZhouYK/femo/issues/128)）
   - 其他组件挂起、挂起期间 model 在其他地方被更新过，或者切换到其他 model 后没有完成又换回来时，仍然可能丢失
   - 挂起期间把 model 设置回原来的数据，再更新依赖时，没有写入 model 的更新仍然会保留。3.4.2 中不会保留
+  - 挂起期间只更新了其他依赖（消息没有变化）时，同一条消息可能会多记录一次，和没有挂起时一样。请按 id 去重
+  - 同时更换传入的 model 时，之前的 model 的数据仍然可能写进新的 model（[#127](https://github.com/ZhouYK/femo/issues/127)），并且会包含原来丢失的更新。请用 `key` 让组件重新挂载
 
 ## 3.4.2
 
