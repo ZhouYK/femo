@@ -332,6 +332,47 @@ a('1');
 // b 的变化不会再引起 a 更新
 ```
 
+#### 依赖需要一起更新时，合成一个节点
+
+每次更新节点都会立即执行回调。连续更新多个依赖时，回调会执行多次，前面几次拿到的是新旧混杂的数据：
+
+```javascript
+const keyword = glue('');
+const page = glue(1);
+const list = glue([]);
+list.watch([keyword, page], ([k, p]) => fetchList(k, p));
+
+// 当前是第 3 页，更换关键词并回到第 1 页，会请求两次
+keyword('手机'); // 手机，第 3 页
+page(1); // 手机，第 1 页
+```
+
+除了多一次请求，如果第一次请求更晚返回，还会覆盖正确的结果。
+
+总是一起更新的数据，建议放在一个节点中，只更新一次：
+
+```javascript
+const query = glue({ keyword: '', page: 1 });
+const list = glue([]);
+list.watch([query], ([q]) => fetchList(q.keyword, q.page));
+
+query({ keyword: '手机', page: 1 }); // 只请求一次
+query((state) => ({ ...state, page: 2 })); // 只更新其中一项
+```
+
+watch 不处理竞争。如果上一次请求还没有返回就可能再次更新（比如快速翻页），仍然可能被旧的结果覆盖，可以改用 <a href="#onChange">onChange</a> 和 <a href="#race">race</a>：
+
+```javascript
+import { isRaceError } from 'femo';
+
+query.onChange((q) => {
+  list.race(fetchList(q.keyword, q.page)).catch((err) => {
+    if (isRaceError(err)) return; // 被后面的请求取代
+    // 处理请求失败
+  });
+});
+```
+
 ### <span id="onChange">onChange</span>
 
 节点数据发生变化时会执行通过该方法传入的回调函数
