@@ -1,7 +1,12 @@
 import * as React from 'react';
+import type { FemoModel } from '../../index';
 import { isServer } from './serverRelease';
 
+// 只记录本轮首次挂起渲染里正在写入的 model，避免唤醒同一 model 的未挂载读取者。
+export type CacheReadToken = { active?: { model: FemoModel<any>; id: number; }; };
+
 export type CustomerPromise<T = any> = {
+  readToken?: CacheReadToken;
   success?: boolean;
   data?: T;
   error?: any;
