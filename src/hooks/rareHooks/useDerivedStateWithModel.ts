@@ -37,6 +37,8 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   const failedRef = useRef(false);
   // 页面没有提交时，依赖更新后计算的结果还没有写入 model
   const pendingRef = useRef(false);
+  // 最近一次依赖更新的结果，在页面没有提交时已经写入 model
+  const writtenRef = useRef(false);
   // 最近一次渲染还没有提交
   const renderedRef = useRef(false);
   renderedRef.current = true;
@@ -44,7 +46,9 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   const waitingRef = useRef(false);
   // 被 Suspense 隐藏，重新显示之前不会提交
   const hiddenRef = useRef(false);
-  const removedRef = useRef(false);
+  // 没有提交过的组件也不能写入：React 17 丢弃首次渲染的结果后（比如 StrictMode、挂起、报错），渲染时建立的监听还在，
+  // 使用的是当时的 callback 和依赖
+  const removedRef = useRef(true);
   // 最近一次提交时页面显示的数据
   const committedRef = useRef<S>(noticeChangeRef.current);
   // 最近一次提交时的 model
@@ -92,6 +96,7 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     // 同时更换了传入的 model 时，结果是之前的 callback 计算的，切换完成前不写进新的 model，因为可能会放弃切换
     if (!pendingRef.current || removedRef.current || modelRef.current !== committedModelRef.current) return;
     pendingRef.current = false;
+    writtenRef.current = true;
     // 写入后依赖可能又变回原值，恢复后的结果和页面显示的相同，也需要写入 model
     changedRef.current = true;
     // 不用 race：切换时抛出的可能就是这个 model 的请求，取消后页面会一直挂起
@@ -103,6 +108,15 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
       runtimeVar.runtimeFromDerived = false;
     }
   }, []);
+
+  // 渲染时不能通知其他监听者，所以放在渲染之后
+  const writeAfterRender = () => {
+    if (!pendingRef.current) return;
+    Promise.resolve().then(() => {
+      // 已经提交时，由 effect 写入
+      if (!detachedRef.current && waitingRef.current) writePending();
+    });
+  };
 
   const updateState = useCallback((s: S, silent = true) => {
     runtimeVar.runtimeFromDerived = true;
@@ -134,20 +148,29 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     } else {
       renderedRef.current = false;
       waitingRef.current = true;
+      writtenRef.current = false;
       if (failedRef.current || hiddenRef.current) pendingRef.current = true;
       updateState(s, silent);
       // 已经渲染但是没有提交，说明这次渲染被放弃了，比如没有使用 createRoot 时，组件自己挂起
       if (renderedRef.current) pendingRef.current = true;
       const notice = noticeChangeRef.current;
-      Promise.resolve().then(() => {
+      const write = () => {
         // 已经卸载（或者被 Activity 隐藏，重新显示时会执行 effect 来写入），不能写入，model 可能已经被清空
-        if (detachedRef.current) return;
-        // React 17 会同步渲染，此时没有提交就是被放弃了。组件可能在执行到这里之前就挂起了，所以不能只看有没有渲染
-        const abandoned = useInsertionEffect ? renderedRef.current : waitingRef.current;
-        if (!abandoned && !hiddenRef.current) return;
-        // 期间 model 没有被更新过
-        if (Object.is(noticeChangeRef.current, notice)) pendingRef.current = true;
+        if (detachedRef.current || !waitingRef.current) return;
+        // 期间 model 没有被更新过，也还没有写入
+        if (Object.is(noticeChangeRef.current, notice) && !writtenRef.current) pendingRef.current = true;
         writePending();
+      };
+      Promise.resolve().then(() => {
+        // 渲染了但是没有提交，说明被放弃了。
+        // React 17 会同步渲染，此时没有提交就是被放弃了。组件可能在执行到这里之前就挂起了，所以不能只看有没有渲染
+        if (renderedRef.current || !useInsertionEffect) {
+          write();
+          return;
+        }
+        // 被隐藏时可能一直不会渲染，比如前面的组件挂起。
+        // React 18 移除已经隐藏的组件时，useInsertionEffect 的 cleanup 不会执行，要等 useEffect 的 cleanup 执行后才知道是否已经移除
+        if (hiddenRef.current) setTimeout(write);
       });
     }
     // cleanup 之后的渲染也可能触发计算，需要更新记录的值，避免 effect 重新执行时重复计算
@@ -207,9 +230,16 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
       callWhenChange();
       failedRef.current = false;
     } finally {
-      if (failedRef.current && !modelChanged && !Object.is(notice, committedRef.current)) changedRef.current = true;
+      if (failedRef.current) {
+        if (!modelChanged && !Object.is(notice, committedRef.current)) changedRef.current = true;
+        // 这次渲染不会提交。React 18、19 可能在依赖更新之后过一会才渲染，所以这里也需要写入
+        writeAfterRender();
+      }
     }
     analyzeDeps(deps);
+  } else if (hiddenRef.current) {
+    // 能够渲染，说明没有被移除，不用等 useEffect 的 cleanup
+    writeAfterRender();
   }
 
   // 解除已经移除的依赖的监听。
