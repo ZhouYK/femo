@@ -1396,7 +1396,7 @@ test('更新策略是 merge 时，挂起期间每次依赖更新只通知一次'
 describe.each<[string, (callback: () => void) => void]>([
   ['普通切换', batchedUpdates],
   ...((React as any).startTransition ? [['transition', (React as any).startTransition] as [string, any]] : []),
-])('依赖更新和切换在同一批，切换后挂起：%s', (_name, batch) => {
+])('依赖更新和切换在同一批，切换后挂起：%s', (name, batch) => {
   const renderRoom = async (getModel: (id: string) => any) => {
     const message = glue('m0');
     let ready = false;
@@ -1478,6 +1478,106 @@ describe.each<[string, (callback: () => void) => void]>([
     await room.finish(true);
     expect(list()).toEqual(expect.arrayContaining(['m0', 'S', 'm2']));
     expect(room.text()).toBe(list().join('，'));
+  });
+
+  // transition 挂起时，之前的页面会重新渲染并计算，所以清空后仍然会有记录
+  (name === 'transition' ? test.skip : test)('挂起期间清空 model，再更新依赖，之前的记录不会恢复', async () => {
+    const empty: string[] = [];
+    const list = glue<string[]>(empty);
+    const room = await renderRoom(() => list);
+    list(empty);
+    await wait(50);
+    batch(() => room.setId('b'));
+    await wait(50);
+    room.message('m1');
+    await wait(50);
+    list(empty);
+    await wait(50);
+    room.message('m2');
+    await wait(50);
+    expect(Array.from(new Set(list()))).toEqual(['m2']);
+    await room.finish(true);
+    expect(Array.from(new Set(list()))).toEqual(['m2']);
+  });
+
+  test('没有切换时，同一批中多次更新依赖，仍然只计算最后一次', async () => {
+    const list = glue<string[]>([]);
+    const room = await renderRoom(() => list);
+    batch(() => {
+      room.message('m1');
+      room.message('m2');
+    });
+    await wait(50);
+    expect(list()).toEqual(['m0', 'm2']);
+  });
+
+  test('切换前已经提交的更新，清空 model 后不会恢复', async () => {
+    const empty: string[] = [];
+    const list = glue<string[]>(empty);
+    const room = await renderRoom(() => list);
+    list(empty);
+    await wait(50);
+    room.message('m1');
+    await wait(50);
+    expect(list()).toEqual(['m1']);
+    list(empty);
+    await wait(50);
+    batch(() => room.setId('b'));
+    await wait(50);
+    room.message('m2');
+    await wait(50);
+    await room.finish(true);
+    expect(Array.from(new Set(list()))).toEqual(['m2']);
+  });
+
+  // a 和 c 使用同一个 model，中间经过 b 时，b 的数据不能写进 a 的 model
+  test.each([
+    ['b 挂起', false, false],
+    ['b 挂起，期间更新 b 的 model', false, true],
+    ['b 计算成功，兄弟组件挂起', true, false],
+  ])('没有切换完成时继续切换，换回之前的 model：%s', async (_when, computed, update) => {
+    const message = glue('m0');
+    const list = glue<string[]>([]);
+    const other = glue<string[]>(['其他数据']);
+    let ready = false;
+    let resolve: () => void = () => undefined;
+    const promise = new Promise<void>((r) => { resolve = r; });
+    let setId: (id: string) => void = () => undefined;
+    const Room = ({ id }: { id: string }) => {
+      const [value] = useDerivedStateWithModel<string[]>(id === 'b' ? other : list, (prev) => {
+        if (!ready && (id === 'c' || (id === 'b' && !computed))) throw promise;
+        return [...prev, message()];
+      }, [message, id]);
+      return <i>{value.join('，')}</i>;
+    };
+    const Sibling = ({ id }: { id: string }) => {
+      if (id === 'b' && !ready) throw promise;
+      return null;
+    };
+    const App = () => {
+      const [id, set] = useState('a');
+      setId = set;
+      return <React.Suspense fallback="加载中"><Room id={id} /><Sibling id={id} /></React.Suspense>;
+    };
+    const { container } = render(<App />);
+    await wait(50);
+    batch(() => {
+      message('m1');
+      setId('b');
+    });
+    await wait(50);
+    if (update) other(['其他数据', '更新']);
+    await wait(30);
+    batch(() => setId('c'));
+    await wait(50);
+    message('m2');
+    await wait(50);
+    ready = true;
+    resolve();
+    await wait(500);
+    // React 17 中 b 计算成功时会丢失 m1，和之前一样
+    expect(Array.from(new Set(list()))).toEqual(computed && reactMajor < 18 ? ['m0', 'm2'] : ['m0', 'm1', 'm2']);
+    expect(container.querySelector('i')?.textContent).toBe(list().join('，'));
   });
 
   // React 17 中仍然会写进去：https://github.com/ZhouYK/femo/issues/127

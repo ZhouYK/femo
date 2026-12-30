@@ -46,8 +46,9 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   renderedRef.current = true;
   // 依赖更新后还没有提交
   const waitingRef = useRef(false);
-  // 最近一次依赖更新时 model 的数据，用来判断之后 model 有没有被更新过（silent 更新不会通知，所以需要比较）
-  const baseRef = useRef<S | undefined>(undefined);
+  // 最近一次依赖更新时 model 的数据，以及计算的结果。
+  // 结果需要单独记录：之后更换传入的 model 又换回来时，noticeChangeRef 可能已经是其他 model 的数据
+  const lastRef = useRef<{ state: S; result: S } | undefined>(undefined);
   // 被 Suspense 隐藏，重新显示之前不会提交
   const hiddenRef = useRef(false);
   // 没有提交过的组件也不能写入：React 17 丢弃首次渲染的结果后（比如 StrictMode、挂起、报错），渲染时建立的监听还在，
@@ -135,6 +136,7 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     // 只有 deps 中的 model 才会是 false，这时允许刷新组件
     // 需要放在最后：React 17 可能会在这里同步渲染，要先写入最新的值
     if (!silent) {
+      lastRef.current = { state: (modelRef.current as FemoModel<S>)(), result: noticeChangeRef.current };
       refresh({});
     }
   }, []);
@@ -146,9 +148,12 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
 
   const callWhenChange = (silent = true) => {
     // 上一次依赖更新和切换在同一批，切换失败后，它的结果没有提交，也没有写入 model，要从它开始计算。
-    // 等到依赖再次更新时才处理：没有再次更新时，恢复后会重新计算，提前写入会重复
+    // 等到依赖再次更新时才处理：没有再次更新时，恢复后会重新计算，提前写入会重复。
+    // 期间 model 的数据变了就不处理，以 model 为准。需要比较数据，因为 silent 更新不会通知
+    const last = lastRef.current;
     if (!silent && failedRef.current && waitingRef.current && !writtenRef.current
-      && modelRef.current === committedModelRef.current && Object.is(baseRef.current, committedModelRef.current())) {
+      && last && modelRef.current === committedModelRef.current && Object.is(last.state, committedModelRef.current())) {
+      noticeChangeRef.current = last.result;
       pendingRef.current = true;
     }
     // 结果还没有写入 model 时，从上一次的结果开始计算，避免累积的数据丢失更新
@@ -162,7 +167,6 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
       renderedRef.current = false;
       waitingRef.current = true;
       writtenRef.current = false;
-      baseRef.current = (modelRef.current as FemoModel<S>)();
       if (failedRef.current || hiddenRef.current) pendingRef.current = true;
       updateState(s, silent);
       // 已经渲染但是没有提交，说明这次渲染被放弃了，比如没有使用 createRoot 时，组件自己挂起
