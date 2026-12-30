@@ -13,6 +13,8 @@ import useServerRelease from '../internalHooks/useServerRelease';
 // React Native 也没有 document，但是会挂载组件，需要使用 useLayoutEffect。判断条件在运行期间不会变化
 const isReactNative = typeof navigator !== 'undefined' && navigator.product === 'ReactNative';
 const useCommitEffect = isServer || (typeof document === 'undefined' && !isReactNative) ? useEffect : useLayoutEffect;
+// useEffect 在提交后过一会才执行，不能用来判断有没有提交，所以不提前写入 model
+const canWriteEarly = useCommitEffect === useLayoutEffect;
 
 // React 17 没有 useInsertionEffect。用 toString 是为了避免打包工具在 React 17 下提示找不到这个导出
 const useInsertionEffect: typeof useLayoutEffect | undefined = (React as any)['useInsertionEffect'.toString()];
@@ -111,7 +113,7 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
 
   // 渲染时不能通知其他监听者，所以放在渲染之后
   const writeAfterRender = () => {
-    if (!pendingRef.current) return;
+    if (!canWriteEarly || !pendingRef.current) return;
     Promise.resolve().then(() => {
       // 已经提交时，由 effect 写入
       if (!detachedRef.current && waitingRef.current) writePending();
@@ -144,6 +146,9 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     // 结果还没有写入 model 时，从上一次的结果开始计算，避免累积的数据丢失更新
     const s = callback(pendingRef.current ? noticeChangeRef.current : (modelRef.current as FemoModel<S>)());
     if (silent || keepSilentRef.current) {
+      updateState(s, silent);
+    } else if (!canWriteEarly) {
+      if (failedRef.current) pendingRef.current = true;
       updateState(s, silent);
     } else {
       renderedRef.current = false;
