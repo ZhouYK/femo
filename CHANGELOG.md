@@ -1,11 +1,30 @@
 # 更新日志
 
-## 未发布
+## 3.4.2
 
-- 修复 `useDerivedState`、`useDerivedStateWithModel` 的依赖移除或更换 model 后，之前的 model 更新时仍然会重新计算，导致显示错误的数据的问题（[#109](https://github.com/ZhouYK/femo/issues/109)）
-- 修复 React 18、19 中，`useDerivedState`、`useDerivedStateWithModel` 切换依赖时 callback 抛错，错误边界收不到错误，页面继续显示之前的数据，并且不再更新的问题（[#124](https://github.com/ZhouYK/femo/issues/124)）
-  - ⚠️ 之前被忽略的错误现在会正常抛出。如果 callback 可能抛错，请确认外层有错误边界，否则 React 会卸载整个页面
-  - callback 抛出 promise 时也有同样的问题，现在会显示 `Suspense` 的加载中（包括 React 17）
+修复 `useDerivedState`、`useDerivedStateWithModel` 切换依赖时的两个问题，公开的 API 没有变化。如果 callback 可能抛错，或者会累积数据（比如消息列表），升级前请先看下面的 ⚠️。
+
+### 派生状态
+
+- 修复依赖移除或更换 model 后，之前的 model 更新时仍然会重新计算，导致显示错误的数据的问题（[#109](https://github.com/ZhouYK/femo/issues/109)）
+- 修复 React 18、19 中，切换依赖时 callback 抛错，错误边界收不到错误，页面继续显示之前的数据，并且不再更新的问题（[#124](https://github.com/ZhouYK/femo/issues/124)）
+
+  callback 抛出 promise 时也有同样的问题，现在会显示 `Suspense` 的加载中（包括 React 17）
+
+  ⚠️ 之前被忽略的错误现在会正常抛出。如果 callback 可能抛错，请确认外层有错误边界，否则 React 会卸载整个页面
+
+  ⚠️ 切换依赖时 callback 抛出 promise，并且用到之前的数据来累积（比如 `(prev) => [...prev, message()]`）时，恢复后会重新计算，可能出现重复的记录。请按 id 去重，或者在收到消息的地方直接更新 model，不在 callback 中累积
+
+  ⚠️ `useDerivedStateWithModel` 所在的页面挂起期间，依赖更新后会马上写入 model，不再等到页面恢复。其他监听了这个 model 的地方会更早收到通知，恢复后 `onUpdate` 可能会多执行一次
+
+### 已知问题
+
+下面是派生状态的问题，除了注明的以外，3.4.1 也有。3.4.1 中列出的已知问题仍然存在。
+
+- 使用 `ReactDOM.render` 时，多个派生 hook 监听同一个 model，并且依赖中有每次渲染都新建的值（比如 `{}`），更新后会死循环（[#125](https://github.com/ZhouYK/femo/issues/125)）。请用 `useMemo`、`useCallback` 保持依赖不变
+- 同时更换传入的 model 和依赖并挂起，期间共用的依赖更新时，会把之前的数据写进新的 model（[#127](https://github.com/ZhouYK/femo/issues/127)）。可以给组件加上随 model 变化的 `key`
+- `useDerivedStateWithModel` 的依赖更新和切换在同一批，切换后挂起时，累积的数据可能会丢失这次更新（[#128](https://github.com/ZhouYK/femo/issues/128)）
+- `useDerivedStateWithModel` 所在的页面挂起期间，累积的数据在少数情况下仍然可能丢失一次更新，3.4.1 中有些不会丢失，详见 [#130](https://github.com/ZhouYK/femo/pull/130)。累积的数据建议在收到消息的地方直接更新 model
 
 ## 3.4.1
 
