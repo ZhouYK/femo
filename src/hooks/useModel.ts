@@ -1,5 +1,5 @@
 import {useCallback, useRef, useState} from 'react';
-import { FemoModel, RacePromise, Service, ServiceOptions, ServiceStatus, UnsubCallback } from '../../index';
+import { FemoModel, LocalService, RacePromise, Service, ServiceOptions, ServiceStatus, UnsubCallback } from '../../index';
 import glue from '../core/glue';
 import runtimeVar from '../core/runtimeVar';
 import subscribe from '../core/subscribe';
@@ -8,7 +8,7 @@ import { isModel } from '../tools';
 import useCloneModel from './internalHooks/useCloneModel';
 import useReattach from './internalHooks/useReattach';
 import useServerRelease from './internalHooks/useServerRelease';
-import useService from './internalHooks/useService';
+import useService, { CacheReader } from './internalHooks/useService';
 import {defaultServiceOptions} from '../core/constants';
 
 let idAtom = 0;
@@ -38,11 +38,12 @@ const useModel = <S = any, D = any>(initState: FemoModel<S> | S | (() => S), ser
     model = initState as FemoModel<S>;
   }
 
-  const [idState] = useState(() => {
+  const [reader] = useState<CacheReader>(() => {
     const b = idAtom;
     idAtom += 1
     return {
-      id: b
+      id: b,
+      mounted: false,
     };
   });
 
@@ -50,7 +51,11 @@ const useModel = <S = any, D = any>(initState: FemoModel<S> | S | (() => S), ser
   optionsRef.current = finalOptions;
 
   const [, updateState] = useState<any>(null);
+  const modelRef = useRef<typeof model | undefined>(undefined);
   const subscribeCallback = useCallback((_modelData: S) => {
+    // 再次读取同一份请求时，不唤醒先前挂起的同一 model 的订阅。
+    const active = reader.token?.active;
+    if (!reader.mounted && active && active.id !== reader.id && active.model === modelRef.current) return;
     // 这里的回调并不会每次变更都执行，因为做了优化
     // 每次异步更新不同的数据成功时，都不会执行这里
     // 因为每次异步更新成功后，都有Loading状态更新来rerender组件
@@ -61,7 +66,6 @@ const useModel = <S = any, D = any>(initState: FemoModel<S> | S | (() => S), ser
     updateState({});
   }, []);
 
-  const modelRef = useRef<typeof model | undefined>(undefined);
   const offChangeRef = useRef<UnsubCallback | undefined>(undefined);
   const offUpdateRef = useRef<UnsubCallback | undefined>(undefined);
   const unsubRef = useRef<UnsubCallback | undefined>(undefined);
@@ -124,15 +128,21 @@ const useModel = <S = any, D = any>(initState: FemoModel<S> | S | (() => S), ser
 
   const [clonedModel, status] = useCloneModel(model, subscribeCallback, finalOptions);
 
+  const { runtimeUpdateOrigin, runtimeUpdateOriginId } = runtimeVar;
   runtimeVar.runtimeUpdateOrigin = {
     updateType: 1,
     // 这里需要传引用：异步更新完成前可能重新绑定过，要用最新的 id 才能匹配到回调
     callbackIds: callbackIdsRef.current,
   };
-  runtimeVar.runtimeUpdateOriginId = idState.id;
-  const [localService] = useService(model, clonedModel, service, deps, finalOptions);
-  runtimeVar.runtimeUpdateOrigin = null;
-  runtimeVar.runtimeUpdateOriginId = null;
+  runtimeVar.runtimeUpdateOriginId = reader.id;
+  // 服务或模型更新可能在本次渲染期间抛出，嵌套渲染必须恢复上一层上下文。
+  let localService: LocalService<S, D>;
+  try {
+    [localService] = useService<S, D>(model, clonedModel, reader, service, deps, finalOptions);
+  } finally {
+    runtimeVar.runtimeUpdateOrigin = runtimeUpdateOrigin;
+    runtimeVar.runtimeUpdateOriginId = runtimeUpdateOriginId;
+  }
 
   // 放在 useCloneModel 之后，这样能看到它恢复时对 model 的更新
   useReattach(detachedRef, () => {
