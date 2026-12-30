@@ -11,6 +11,8 @@ const { promisify } = require('util');
 const run = promisify(execFile);
 const root = path.resolve(__dirname, '..');
 const versions = process.argv.slice(2);
+// 用户的项目可能使用的模块解析方式
+const resolutions = [['esnext', 'bundler'], ['esnext', 'node10'], ['node16', 'node16'], ['nodenext', 'nodenext']];
 
 const check = async (version, tmp, tarball) => {
   const dir = path.join(tmp, `react-${version}`);
@@ -22,13 +24,15 @@ const check = async (version, tmp, tarball) => {
   const tsc = async (...options) => {
     const { stdout } = await run(process.execPath, [
       'node_modules/typescript/bin/tsc', '--noEmit', '--skipLibCheck', '--listFiles',
-      '--target', 'es2020', '--module', 'esnext', '--moduleResolution', 'bundler', ...options, 'index.ts',
+      '--target', 'es2020', ...options, 'index.ts',
     ], { cwd: dir, maxBuffer: 1 << 26 });
     const sources = stdout.split('\n').filter((line) => line.includes('node_modules/femo/src/'));
     if (sources.length) throw new Error(`类型声明不应该引用 src 中的文件：\n${sources.join('\n')}`);
   };
-  await tsc('--strict');
-  await tsc('--strict', 'false');
+  await Promise.all([
+    ...resolutions.map(([module, moduleResolution]) => tsc('--module', module, '--moduleResolution', moduleResolution, '--strict')),
+    tsc('--module', 'esnext', '--moduleResolution', 'bundler', '--strict', 'false'),
+  ]);
   const installed = JSON.parse(fs.readFileSync(path.join(dir, 'node_modules/@types/react/package.json'), 'utf8')).version;
   if (installed.split('.')[0] !== version) throw new Error(`安装的 @types/react 版本不对：${installed}`);
   console.log(`类型检查通过：@types/react@${installed}`);
