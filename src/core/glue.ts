@@ -1,5 +1,7 @@
 import { BindType, Callback, ErrorFlag, FemoModel, HandleFunc, RacePromise, RuntimeUpdateOrigin } from '../../index';
-import { composeReducer, isArray, isAsync, isDevelopment, isTagged, mergeCurToPre, tagPromise } from '../tools';
+import {
+  composeReducer, isArray, isAsync, isDevelopment, isPlainObject, isTagged, mergeCurToPre, tagPromise,
+} from '../tools';
 import {
   defaultGlueConfig, GlueConflictPolicy,
   gluerUniqueFlagKey,
@@ -165,6 +167,37 @@ function glue(...args: any[]) {
     if (flag !== promiseDeprecated && pending.length) {
       followSuccessor(pending.map(({ promise }) => promise), async ? value : null, flag === promiseDeprecatedFromLocalServicePure);
     }
+  };
+
+  // merge 策略下还没有完成的异步 race，以及它发出之后，同步的 race 更新过的字段
+  const mergingRaces = new Map<Promise<any>, { replaced: boolean; keys: Set<string> }>();
+  // 需要在更新 state 之前调用
+  const recordSyncRace = (data: any) => {
+    if (!mergingRaces.size || Object.is(data, glueState)) return;
+    const isPlain = isPlainObject(data);
+    const prevState = isPlainObject(glueState) ? glueState : {};
+    // 只记录有变化的字段：常见的写法是返回完整的数据 { ...state, page: 2 }，不能因此忽略请求返回的其他字段
+    const keys = isPlain ? Object.keys(data).filter((key) => !Object.is(data[key], prevState[key])) : [];
+    mergingRaces.forEach((item) => {
+      // 不是普通对象时，会直接替换掉之前的数据
+      if (!isPlain) item.replaced = true;
+      keys.forEach((key) => item.keys.add(key));
+    });
+  };
+  // 按照发出的顺序合并：在它之后发出的同步 race 已经更新了 state，不能被它覆盖
+  const mergeAsyncData = (promise: Promise<any>, data: any) => {
+    const item = mergingRaces.get(promise);
+    mergingRaces.delete(promise);
+    if (item?.replaced) return glueState;
+    const result = [glueState, data];
+    if (item?.keys.size && isPlainObject(glueState)) {
+      const newer: Record<string, any> = {};
+      item.keys.forEach((key) => {
+        if (key in glueState) newer[key] = glueState[key];
+      });
+      result.push(newer);
+    }
+    return mergeCurToPre(result);
   };
 
   // mutedCallback：不执的回调
@@ -343,6 +376,7 @@ function glue(...args: any[]) {
         // 失败的结果不参与更新，从原始数组删除 promise
         // merge 策略下也不能用 null 占位：合并时遇到 null 会丢掉它前面的所有数据
         rq.replace(promise);
+        mergingRaces.delete(promise);
         // 如果冲突处理是 merge 策略，不用做竞态抛错处理，直接抛出原始错误信息
         if (glueConfig?.updatePolicy === GlueConflictPolicy.merge) {
           return Promise.reject(e);
@@ -357,27 +391,13 @@ function glue(...args: any[]) {
 
         // 如果冲突处理是 merge 策略，不做竞态判断
         if (glueConfig?.updatePolicy === GlueConflictPolicy.merge) {
-          const pIndex = rq.getIndex(promise);
-          const arrBefore = rq.slice(0, pIndex < 0 ? 0 : pIndex);
-          // merge 模式原位替换
-          rq.replace(promise, tmpData);
-          // 不处于数组的开始，则需要等待前面的数据 ready
-          if (arrBefore?.length) {
-            const dataArr = await Promise.allSettled(arrBefore);
-            const values: any[] = [];
-            // 失败的结果不参与更新
-            dataArr?.forEach((d) => {
-              if (d.status === 'fulfilled') {
-                values.push(d?.value);
-              }
-            })
-            tmpData = mergeCurToPre([glueState, ...values, tmpData])
-          } else {
-            // 处于数组的开始，前面没有可更新的数据，则可以直接更新 state
-            // 或者异常情况：promise 不存在于数组中，还是去更新 state
-            tmpData = mergeCurToPre([glueState, tmpData]);
-          }
+          // 等待前面的请求完成。它们完成时已经更新了 state，这里不能再合并一次，否则会覆盖期间的其他更新
+          const arrBefore = rq.slice(0, Math.max(rq.getIndex(promise), 0)).filter(isAsync);
+          if (arrBefore.length) await Promise.allSettled(arrBefore);
+          rq.replace(promise);
+          tmpData = mergeAsyncData(promise, tmpData);
         } else {
+          mergingRaces.delete(promise);
           // 从原始数组删除 promise
           rq.replace(promise);
           raceHandle(promise, depsClearCallback, errorFlag);
@@ -501,14 +521,18 @@ function glue(...args: any[]) {
     // 不执行回调的依赖数组
     // 第三个参数默认就是 mutedCallback
     const [, ,mutedCallback] = as;
+    // 循环依赖中的更新会被忽略，不参与合并
+    const isMerging = glueConfig?.updatePolicy === GlueConflictPolicy.merge && !runtimeVar.runtimeDepsModelCollectedMap.has(fn);
     // race 里面再次调用模型更新，不再做 preTreat 处理
     runtimeVar.runtimeNoPreTreat = true;
     // 标记只属于这一次 race，用完需要还原，不能影响回调和同步渲染中直接调用的其他 model.race
     if (realValueIsAsync) {
       tmp = fn(realValue, defaultReducer, mutedCallback);
+      if (isMerging) mergingRaces.set(tmp, { replaced: false, keys: new Set() });
       runtimeVar.runtimePromiseDeprecatedFlag = promiseDeprecated;
     } else {
       runtimeVar.runtimePromiseDeprecatedFlag = promiseDeprecated;
+      if (isMerging) recordSyncRace(realValue);
       try {
         fn(realValue, defaultReducer, mutedCallback);
       } catch (e) {

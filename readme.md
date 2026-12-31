@@ -502,6 +502,14 @@ someModel.config({
 
 使用 merge 时，新数据会浅合并到当前数据（只对普通对象生效）；同时进行的多个 race 不会互相取消，结果会按照发出的顺序合并。
 
+请求完成前，如果又用同步数据调用了 race，修改过的字段以后面的为准，不会被请求的结果覆盖：
+```js
+someModel.race(fetchRemote()); // 返回 { page: 1, list: [...] }
+someModel.race({ page: 2 });
+// 请求完成后是 { page: 2, list: [...] }
+```
+直接调用 someModel({ page: 2 }) <a href="#race">不处理竞争</a>，请求完成后，page 会变成 1。
+
 
 ## 搭配React
 
