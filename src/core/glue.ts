@@ -340,14 +340,13 @@ function glue(...args: any[]) {
         deleteRacePromise(promise); // TODO 有问题
         deleteRace(promise);
 
+        // 失败的结果不参与更新，从原始数组删除 promise
+        // merge 策略下也不能用 null 占位：合并时遇到 null 会丢掉它前面的所有数据
+        rq.replace(promise);
         // 如果冲突处理是 merge 策略，不用做竞态抛错处理，直接抛出原始错误信息
         if (glueConfig?.updatePolicy === GlueConflictPolicy.merge) {
-          // merge 模式原位替换
-          rq.replace(promise, null);
           return Promise.reject(e);
         }
-        // 从原始数组删除 promise
-        rq.replace(promise);
         raceHandle(promise, depsClearCallback, errorFlag);
         return Promise.reject(e);
       }).then(async (data) => {
