@@ -12,18 +12,37 @@ test('removed exports', () => {
   });
 });
 
-test('suspenseKey is reported once in development', async () => {
+test('each suspenseKey is reported once in development', async () => {
   const error = jest.spyOn(console, 'error').mockImplementation(() => undefined);
   try {
-    const App = () => <>{useModel('', () => Promise.resolve('data'), [], { suspenseKey: 'removed' } as any)[0]}</>;
-    const { container } = render(<><App /><App /></>);
+    const App = ({ name }: { name: string }) => <>{useModel('', () => Promise.resolve(name), [], { suspenseKey: name } as any)[0]}</>;
+    const { container } = render(<><App name="user" /><App name="user" /><App name="list" /></>);
     await wait();
-    expect(container.textContent).toBe('datadata');
-    const messages = error.mock.calls.map(([message]) => String(message)).filter((message) => message.includes('suspenseKey'));
-    expect(messages).toHaveLength(isDevelopment ? 1 : 0);
+    expect(container.textContent).toBe('useruserlist');
+    const keys = error.mock.calls.map(([message]) => /suspenseKey（(.*)）/.exec(String(message))?.[1]).filter(Boolean);
+    expect(keys).toEqual(isDevelopment ? ['user', 'list'] : []);
   } finally {
     error.mockRestore();
   }
+});
+
+// 直接使用 ES 产物，并且没有替换 process.env.NODE_ENV
+test('useModel works without process when suspenseKey is not used', () => {
+  const values: number[] = [];
+  const App = () => {
+    const { env } = process;
+    Object.defineProperty(process, 'env', { configurable: true, get: () => { throw new ReferenceError('process is not defined'); } });
+    try {
+      values.push(useModel(1)[0]);
+    } finally {
+      Object.defineProperty(process, 'env', {
+        configurable: true, enumerable: true, writable: true, value: env,
+      });
+    }
+    return null;
+  };
+  render(<App />);
+  expect(values[0]).toBe(1);
 });
 
 // 代替 useIndividualModel(model)：复制当前的数据，不共用外部的 model

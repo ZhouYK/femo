@@ -39,12 +39,13 @@ const checkSuspenseCache = (type: SuspenseCache['type'], key: string, result: an
   throw new Error(`femo: 服务端渲染时使用 suspense.key（${key}），需要在 Suspense 外层添加 SuspenseProvider，每个请求渲染一个`);
 };
 
-// 4.0 移除了 suspenseKey。没有类型检查的项目中，传入后没有任何效果，也不会报错
-let warned = false;
+// 4.0 移除了 suspenseKey。没有类型检查时，传入后没有任何效果，也不会报错。每个 key 提示一次，方便找到所有使用的地方
+const reportedKeys = new Set<string>();
 const checkRemovedOptions = (options: any) => {
-  if (warned || !isDevelopment() || !options?.suspenseKey) return;
-  warned = true;
-  console.error('femo: options.suspenseKey 已经在 4.0 中移除，请改为 options.suspense.key');
+  const key = options?.suspenseKey;
+  if (!key || !isDevelopment() || reportedKeys.has(key)) return;
+  reportedKeys.add(key);
+  console.error(`femo: options.suspenseKey（${key}）已经在 4.0 中移除，请改为 options.suspense.key`);
 };
 
 export const suspenseExpireConfig = {
