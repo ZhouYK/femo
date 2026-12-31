@@ -502,14 +502,6 @@ someModel.config({
 
 使用 merge 时，新数据会浅合并到当前数据（只对普通对象生效）；同时进行的多个 race 不会互相取消，结果会按照发出的顺序合并。
 
-合并的顺序只针对异步的 race。用同步数据更新时（包括 race）会立即生效，不参与排序；之后请求完成时，仍然会更新它返回的字段：
-```js
-someModel.race(fetchRemote()); // 返回 { page: 1, list: [...] }
-someModel.race({ page: 2 }); // 立即更新为 2
-// 请求完成后是 { page: 1, list: [...] }
-```
-需要以后面的数据为准时，可以传入 promise：someModel.race(Promise.resolve({ page: 2 }))。它会等前面的请求完成后再更新。
-
 
 ## 搭配React
 
