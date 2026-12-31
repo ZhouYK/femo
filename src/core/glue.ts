@@ -8,6 +8,7 @@ import {
   promiseDeprecatedFromLocalServicePure,
   underModelCallbackContext,
 } from './constants';
+import { isDerivedWrite, isRaceKept, latestRaceGetters } from './derivedWrite';
 import genRaceQueue, { errorFlags, promiseDeprecatedError } from './genRaceQueue';
 import { followSuccessor } from './raceFollow';
 import runtimeVar from './runtimeVar';
@@ -396,8 +397,10 @@ function glue(...args: any[]) {
       return promise;
     }
     let finalTempResult = tempResult;
-    // merge 策略也对同步生效
-    if (glueConfig?.updatePolicy === GlueConflictPolicy.merge) {
+    // merge 策略也对同步生效。
+    // 派生 hook 写回的数据没有变化时不合并，否则每次都得到新的对象，派生 hook 之间会一直互相通知
+    if (glueConfig?.updatePolicy === GlueConflictPolicy.merge
+      && !(Object.is(tempResult, glueState) && isDerivedWrite(tempResult, mutedCallback))) {
       finalTempResult = mergeCurToPre([glueState, tempResult]);
     }
 
@@ -450,11 +453,14 @@ function glue(...args: any[]) {
 
   fn.silent = basicLogic(true);
 
+  latestRaceGetters.set(fn, () => races[races.length - 1]?.promise);
+
   fn.race = (...as: any[]) => {
     const flag = runtimeVar.runtimePromiseDeprecatedFlag;
-    const realValue = fn.preTreat(...as);
+    const realValue = isDerivedWrite(as[0], as[2]) ? as[0] : fn.preTreat(...as);
     const realValueIsAsync = isAsync(realValue);
     let tmp: RacePromise = Promise.resolve(realValue);
+    const keepRace = isRaceKept(as[0], as[2]);
 
     if (!modelToRacePromisesMap.has(fn)) {
       // 需要在 fn 被解绑监听时删除掉，所有绑定都没有了才删
@@ -472,14 +478,17 @@ function glue(...args: any[]) {
       // 不是在回调环境的，则将之前收集到的所有 race promise 置为失效
       // 每次异步调用 race ，都视为一次新开始（同循环依赖判断）
       // TODO 将来可能需要对异步里调用 race 的情况也做上下文判断(比如：是在 model change 对 race 做的异步调用，那么该异步调用也继承是在 model change 调用的这一标识，而现在是重新开始)
-      underModelCallbackContextRacePromises.forEach((p) => {
-        // 现在的 race promise 没有区分是由 useModel 引起的，还是由 model.race 引起的
-        // 一旦 调用 model.race 会将所有的 race promise（不管是 useModel，还是 model.race 引起的）置为无效
-        // TODO 这里可能在后面需要区分，由 useModel 产生的 race promise 只能由 useModel 取消，由 model.race 产生的 race promise 只能由 model.race 取消
-        // TODO 这里可能还要再区分，由 onChange 产生的 race promise 和 由 onUpdate 产生的 race promise (这点存疑，需要再考虑)
-        makeRacePromiseDeprecated(p, runtimeVar.runtimeBeginOriginId);
-      });
-      underModelCallbackContextRacePromises.clear();
+      // 派生 hook 写回的数据没有变化时，不是新的一轮更新
+      if (!keepRace || !Object.is(realValue, glueState)) {
+        underModelCallbackContextRacePromises.forEach((p) => {
+          // 现在的 race promise 没有区分是由 useModel 引起的，还是由 model.race 引起的
+          // 一旦 调用 model.race 会将所有的 race promise（不管是 useModel，还是 model.race 引起的）置为无效
+          // TODO 这里可能在后面需要区分，由 useModel 产生的 race promise 只能由 useModel 取消，由 model.race 产生的 race promise 只能由 model.race 取消
+          // TODO 这里可能还要再区分，由 onChange 产生的 race promise 和 由 onUpdate 产生的 race promise (这点存疑，需要再考虑)
+          makeRacePromiseDeprecated(p, runtimeVar.runtimeBeginOriginId);
+        });
+        underModelCallbackContextRacePromises.clear();
+      }
       runtimeVar.runtimeRacePromisesCollectedSet = underModelCallbackContextRacePromises;
     }
 
@@ -499,7 +508,7 @@ function glue(...args: any[]) {
       } catch (e) {
         // 回调抛错时数据已经更新，仍然需要让之前未完成的 promise 失效
         runtimeVar.runtimeBeginOriginId = null;
-        pushRace(realValue, false, flag);
+        if (!keepRace) pushRace(realValue, false, flag);
         throw e;
       }
     }
@@ -511,7 +520,7 @@ function glue(...args: any[]) {
       runtimeVar.runtimeRacePromisesCollectedSet?.add(tmp);
     }
     runtimeVar.runtimeBeginOriginId = null;
-    pushRace(realValueIsAsync ? tmp : realValue, realValueIsAsync, flag);
+    if (!keepRace) pushRace(realValueIsAsync ? tmp : realValue, realValueIsAsync, flag);
     return tmp;
   };
 
