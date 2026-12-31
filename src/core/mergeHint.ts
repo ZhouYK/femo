@@ -3,25 +3,26 @@ import { isPlainObject } from '../tools';
 /**
  * 仅开发模式、merge 策略下使用。race 只保留最后一个，被取代的请求返回的数据会丢失，而且不会报错，所以给出提示。
  * 没有请求正在进行时才判断。满足下面的条件才认为字段丢失，每个 model 只提示一次：
- * - 最后一个请求没有返回这个字段（翻页等情况中，前后请求的字段相同）
+ * - 之后的请求没有返回过这个字段（翻页等情况中，前后请求的字段相同）
  * - 从发出请求到现在，这个字段没有更新过，并且和请求返回的不同
  */
 const createMergeHint = () => {
   let hinted = false;
   // 还没有结束的最后一个请求
   let latest: Promise<any> | undefined;
-  // 最后一个请求返回的数据
-  let written: any;
-  // 发出请求时的数据。只记录 race 发出的请求
-  const bases = new WeakMap<Promise<any>, any>();
-  // 被取代的请求返回的字段
-  const dropped = new Map<string, { value: any; base: any }>();
+  // race 发出的请求：发出的顺序，以及当时的数据
+  let count = 0;
+  const requests = new WeakMap<Promise<any>, { order: number; base: any }>();
+  // 每个字段最近由第几个请求更新
+  const updated = new Map<string, number>();
+  // 被取代的请求返回的字段，有多个时只保留最后发出的
+  const dropped = new Map<string, { order: number; base: any; value: any }>();
 
   const check = (state: any) => {
     if (latest || !dropped.size) return;
     // 整个数据已经被替换成其他类型时，之前的字段不再需要
-    const lost = isPlainObject(state) ? Array.from(dropped).filter(([key, { value, base }]) => (
-      !(isPlainObject(written) && key in written) && Object.is(state[key], base) && !Object.is(state[key], value)
+    const lost = isPlainObject(state) ? Array.from(dropped).filter(([key, { order, base, value }]) => (
+      !((updated.get(key) || 0) > order) && Object.is(state[key], base) && !Object.is(state[key], value)
     )).map(([key]) => key) : [];
     dropped.clear();
     if (!lost.length) return;
@@ -38,28 +39,30 @@ const createMergeHint = () => {
     // 发出请求
     start: (promise: Promise<any>, state: any) => {
       if (hinted) return;
-      bases.set(promise, state);
+      count += 1;
+      requests.set(promise, { order: count, base: state });
       latest = promise;
-      written = undefined;
     },
     // 用同步数据 race，已经更新
     write: (state: any) => {
       if (hinted) return;
       latest = undefined;
-      written = undefined;
       check(state);
     },
     // 请求返回了数据，还没有更新
     resolve: (promise: Promise<any>, data: any, state: any, superseded: boolean) => {
-      if (hinted || !bases.has(promise)) return;
+      const request = requests.get(promise);
+      if (hinted || !request) return;
+      const { order, base } = request;
       if (latest === promise) latest = undefined;
-      if (!superseded) {
-        written = data;
+      if (isPlainObject(data)) {
+        Object.keys(data).forEach((key) => {
+          if (!superseded) updated.set(key, order);
+          else if (!((dropped.get(key)?.order || 0) > order)) dropped.set(key, { order, base: base?.[key], value: data[key] });
+        });
+      } else if (!superseded) {
         // 整个数据都会被替换
-        if (!isPlainObject(data)) dropped.clear();
-      } else if (isPlainObject(data)) {
-        const base = bases.get(promise);
-        Object.keys(data).forEach((key) => { dropped.set(key, { value: data[key], base: base?.[key] }); });
+        dropped.clear();
       }
       check(state);
     },

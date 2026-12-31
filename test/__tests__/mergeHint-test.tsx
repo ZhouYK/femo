@@ -87,6 +87,28 @@ describe('hint of data dropped by race', () => {
       ignore(model.race(later({ list: 1, total: 1 })));
       ignore(model.race(later(0, 5).then(() => { throw new Error('failed'); })));
     }],
+    ['the last request fails, the same fields are updated before', async (model) => {
+      await model.race(later({ list: 0, total: 0 }));
+      ignore(model.race(later({ list: 1, total: 1 })));
+      ignore(model.race(later(0, 5).then(() => { throw new Error('failed'); })));
+    }],
+    // 第一个请求已经返回，第二个一直没有返回
+    ['race with data while the later request is pending', async (model) => {
+      ignore(model.race(later({ list: 1, total: 1 })));
+      ignore(model.race(new Promise(() => undefined)));
+      await later(undefined, 5);
+      model.race({ page: 2 });
+    }],
+    ['an earlier request without these data completes first', (model) => {
+      ignore(model.race(later({ list: null, total: 0 })));
+      ignore(model.race(later({ list: 1, total: 1 }, 10)));
+      ignore(model.race(later({ page: 2 }, 20)));
+    }],
+    ['an earlier request without these data completes later', (model) => {
+      ignore(model.race(later({ list: null, total: 0 }, 10)));
+      ignore(model.race(later({ list: 1, total: 1 })));
+      ignore(model.race(later({ page: 2 }, 20)));
+    }],
     ['the last request returns race of the same model', (model) => {
       const Item = () => {
         useModel(model, () => model.race(later({ list: 1, total: 1 })), []);
@@ -191,6 +213,16 @@ describe('hint of data dropped by race', () => {
       // 之后的请求和它们无关
       ignore(model.race(later({ user: 1 })));
       ignore(model.race(later({ user: 2 })));
+    }],
+    ['a slow request completes after the same fields are updated by a later one', async (model) => {
+      ignore(model.race(later({ list: 1, total: 1 }, 15)));
+      await model.race(later({ list: null, total: 0 }));
+      model.race({ page: 2 });
+    }],
+    ['an earlier request fails while the last one is pending', (model) => {
+      ignore(model.race(later({ list: 1 })));
+      ignore(model.race(later(0, 5).then(() => { throw new Error('failed'); })));
+      ignore(model.race(later({ list: 2 }, 15)));
     }],
     ['the last request returns null', (model) => {
       ignore(model.race(later({ list: 1 })));
