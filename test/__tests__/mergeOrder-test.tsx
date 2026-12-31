@@ -59,84 +59,51 @@ describe('merge policy: updates made while requests are pending', () => {
     expect(model()).toEqual({ page: 0, list: 1 });
   });
 
-  test('synchronous race takes precedence over earlier requests', async () => {
-    const model = mergeModel({ page: 0 });
-    const first = defer();
-    const second = defer();
-    const third = defer();
-    const results = [model.race(first.promise), model.race(second.promise)];
-    model.race({ page: 'sync' });
-    results.push(model.race(third.promise));
+  // 同步更新立即生效，不参与排序。还没有完成的请求，仍然会更新它返回的字段
+  const syncUpdates: [string, (model: any, data: any) => any][] = [
+    ['model.race(data)', (model, data) => model.race(data)],
+    ['model(data)', (model, data) => model(data)],
+  ];
+  syncUpdates.forEach(([name, update]) => {
+    test(`${name} does not take precedence over pending requests`, async () => {
+      const model = mergeModel({ loading: false });
+      const first = defer();
+      const second = defer();
+      const results = [model.race(first.promise)];
+      update(model, { loading: true, page: 2 });
+      expect(model()).toEqual({ loading: true, page: 2 });
+      results.push(model.race(second.promise));
+      first.resolve({ loading: false });
+      await flush();
+      expect(model()).toEqual({ loading: false, page: 2 });
+      second.resolve({ list: 1 });
+      await Promise.all(results);
+      expect(model()).toEqual({ loading: false, page: 2, list: 1 });
+    });
+  });
 
-    second.resolve({ page: 2, second: 1 });
-    first.resolve({ page: 1, first: 1 });
+  test('partial data updated inside a request does not hide its final result', async () => {
+    const model = mergeModel({ list: [] });
+    const request = defer();
+    const result = model.race(async () => {
+      const first = await Promise.resolve([1]);
+      model.race({ list: first });
+      return { list: [...first, ...(await request.promise)] };
+    });
     await flush();
-    expect(model()).toEqual({ page: 'sync', first: 1, second: 1 });
-
-    // 之后发出的请求仍然可以更新
-    third.resolve({ page: 3 });
-    await Promise.all(results);
-    expect(model()).toEqual({ page: 3, first: 1, second: 1 });
-  });
-
-  test('synchronous race which returns the whole state only protects the changed fields', async () => {
-    const model = mergeModel({ page: 0, list: [] });
-    const request = defer();
-    const result = model.race(request.promise);
-    model.race((state: any) => ({ ...state, page: 2 }));
-    request.resolve({ page: 1, list: ['data'] });
+    expect(model()).toEqual({ list: [1] });
+    request.resolve([2, 3]);
     await result;
-    expect(model()).toEqual({ page: 2, list: ['data'] });
+    expect(model()).toEqual({ list: [1, 2, 3] });
   });
 
-  test('later direct update is kept after a synchronous race', async () => {
+  test('race with a resolved promise is merged after the earlier requests', async () => {
     const model = mergeModel({ page: 0 });
     const request = defer();
-    const result = model.race(request.promise);
-    model.race({ page: 2 });
-    model({ page: 3 });
+    const results = [model.race(request.promise), model.race(Promise.resolve({ page: 2 }))];
     request.resolve({ page: 1, list: 1 });
-    await result;
-    expect(model()).toEqual({ page: 3, list: 1 });
-  });
-
-  test('direct update does not take precedence over pending requests', async () => {
-    const model = mergeModel({ page: 0 });
-    const request = defer();
-    const result = model.race(request.promise);
-    model({ page: 2 });
-    request.resolve({ page: 1 });
-    await result;
-    expect(model()).toEqual({ page: 1 });
-  });
-
-  test('state which is not a plain object', async () => {
-    // 初始值为空时，请求返回的其他字段不受影响
-    const empty = mergeModel(null);
-    const emptyRequest = defer();
-    const emptyResult = empty.race(emptyRequest.promise);
-    empty.race({ page: 2 });
-    emptyRequest.resolve({ page: 1, list: 1 });
-    await emptyResult;
-    expect(empty()).toEqual({ page: 2, list: 1 });
-
-    // 替换掉全部数据后，不会恢复成之前的请求结果
-    const user = mergeModel({ id: 0 });
-    const userRequest = defer();
-    const userResult = user.race(userRequest.promise);
-    user.race(null);
-    userRequest.resolve({ id: 1 });
-    expect(await userResult).toBe(null);
-    expect(user()).toBe(null);
-
-    // 请求返回空值时，之后更新的字段保留
-    const profile = mergeModel({ page: 0, list: 1 });
-    const profileRequest = defer();
-    const profileResult = profile.race(profileRequest.promise);
-    profile.race({ page: 2 });
-    profileRequest.resolve(null);
-    await profileResult;
-    expect(profile()).toEqual({ page: 2 });
+    await Promise.all(results);
+    expect(model()).toEqual({ page: 2, list: 1 });
   });
 
   test('requests still wait for the earlier ones', async () => {
@@ -173,17 +140,21 @@ describe('merge policy: updates made while requests are pending', () => {
 
   test('component shows the latest data', async () => {
     const model = mergeModel({ page: 0 });
-    const request = defer();
+    const first = defer();
+    const second = defer();
     let current: any;
     const Item: React.FC = () => {
-      const [data, clonedModel, { loading, successful }] = useModel<any>(model, () => request.promise);
-      current = { data, clonedModel, loading, successful };
+      const [data, , { loading, successful }] = useModel<any>(model, () => second.promise);
+      current = { data, loading, successful };
       return null;
     };
+    model.race(first.promise);
     render(<Item />);
-    model.race({ page: 2 });
-    request.resolve({ page: 1, list: 1 });
+    first.resolve({ page: 1 });
     await flush();
-    expect(current).toMatchObject({ data: { page: 2, list: 1 }, loading: false, successful: true });
+    model.race({ page: 2 });
+    second.resolve({ list: 1 });
+    await flush();
+    expect(current).toEqual({ data: { page: 2, list: 1 }, loading: false, successful: true });
   });
 });
