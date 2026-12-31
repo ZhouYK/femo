@@ -3,17 +3,13 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { isAutoLoading, markDerivedWrite } from '../../core/derivedWrite';
 import { defaultReducer } from '../../core/glue';
 import runtimeVar from '../../core/runtimeVar';
-import { isServer } from '../../core/serverRelease';
 import subscribe from '../../core/subscribe';
 import { Callback, FemoModel } from '../../../index';
 import { depsDifferent, getOriginModel, isArray, isModel } from '../../tools';
+import useCommitEffect from '../internalHooks/useCommitEffect';
 import useReattach from '../internalHooks/useReattach';
 import useServerRelease from '../internalHooks/useServerRelease';
 
-// 服务端使用 useLayoutEffect 会有警告。服务端可能设置了全局的 window，所以还需要判断 document。
-// React Native 也没有 document，但是会挂载组件，需要使用 useLayoutEffect。判断条件在运行期间不会变化
-const isReactNative = typeof navigator !== 'undefined' && navigator.product === 'ReactNative';
-const useCommitEffect = isServer || (typeof document === 'undefined' && !isReactNative) ? useEffect : useLayoutEffect;
 // useEffect 在提交后过一会才执行，不能用来判断有没有提交，所以不提前写入 model
 const canWriteEarly = useCommitEffect === useLayoutEffect;
 
@@ -93,15 +89,18 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
   }
   modelRef.current = model;
 
+  // 最近一次写回的 model
+  const writtenModelRef = useRef<FemoModel<S> | undefined>(undefined);
   // 通知 model 的其他监听者，不包括自己
   const writeModel = useCallback(() => {
     const currentModel = modelRef.current as FemoModel<S>;
     // 写回的数据有变化时，之前的请求已经过时，需要取消，否则返回后会覆盖计算的结果。
-    // useModel 在同一次渲染中自动发出的请求除外，它就是为新的数据发出的
-    markDerivedWrite(
-      subscribeCallback,
-      isAutoLoading(currentModel) || (!writtenRef.current && Object.is(currentModel(), noticeChangeRef.current)),
-    );
+    // useModel 在同一次渲染中自动发出的请求除外，它就是为新的数据发出的。
+    // 刚挂载或者切换了 model 时，即使数据没有变化，之前的请求也和现在的页面无关，同样需要取消
+    const unchanged = writtenModelRef.current === currentModel && !writtenRef.current
+      && Object.is(currentModel(), noticeChangeRef.current);
+    markDerivedWrite(subscribeCallback, unchanged || isAutoLoading(currentModel));
+    writtenModelRef.current = currentModel;
     writtenRef.current = false;
     runtimeVar.runtimeFromDerived = true;
     currentModel.race(noticeChangeRef.current, defaultReducer, subscribeCallback);

@@ -6,11 +6,12 @@ import {
   LocalServiceWithPure,
   pureServiceKey
 } from '../../core/constants';
-import { markAutoLoad, unmarkAutoLoad } from '../../core/derivedWrite';
+import { getLatestRace, markAutoLoad, unmarkAutoLoad } from '../../core/derivedWrite';
 import { isRaceError } from '../../core/genRaceQueue';
 import { CustomerPromise, SuspenseCache, useSuspenseCache } from '../../core/suspenseCache';
 import { depsDifferent, isAsync, isModel } from '../../tools';
 import { runtimePromiseDeprecatedVarAssignment } from './useCloneModel';
+import useCommitEffect from './useCommitEffect';
 
 const getDifferentIndex = (source: any[] = [], target: any[] = []) => {
   const sl = source.length;
@@ -156,7 +157,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
   const autoLoadRef = useRef<Promise<any> | undefined>(undefined);
   const autoRace = (request: any) => {
     const p = clonedModel.race(request);
-    autoLoadRef.current = markAutoLoad(model);
+    autoLoadRef.current = getLatestRace(model);
     return p;
   };
 
@@ -226,6 +227,8 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
         if (susKey) {
           checkSuspenseCache(cacheType, susKey, result);
           let request: Promise<any> = autoRace(result);
+          // 组件会挂起，不会提交，所以现在就标记
+          markAutoLoad(autoLoadRef.current);
           if (cacheType === 'scoped') {
             // 组件外的 model 会被多个请求共享。被其他请求竞争掉时，仍然使用自己的数据
             request = request.catch((err) => (isRaceError(err) ? result : Promise.reject(err)));
@@ -278,6 +281,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
             if (susPersist && susKey) checkSuspenseCache(cacheType, susKey, result);
             const p = autoRace(result);
             if (susPersist && susKey) {
+              markAutoLoad(autoLoadRef.current);
               const tmpP: CustomerPromise = p.then((data) => {
                 tmpP.success = true;
                 tmpP.data = data;
@@ -315,7 +319,9 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
     }
   }
 
-  // 这次渲染已经提交。派生 hook 在 useEffect 中写回 model，所以要等同一次提交的 effect 都执行完
+  // 渲染可能不会提交（比如 transition 被放弃、Activity 隐藏），所以提交时才标记。
+  // 派生 hook 在 useEffect 中写回 model，所以要在它之前标记，等同一次提交的 effect 都执行完后清除
+  useCommitEffect(() => { markAutoLoad(autoLoadRef.current); });
   useEffect(() => {
     const race = autoLoadRef.current;
     autoLoadRef.current = undefined;

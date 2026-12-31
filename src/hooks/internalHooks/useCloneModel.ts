@@ -177,7 +177,9 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
 
     // ModelMethod<T>
     // @ts-ignore
-    const fn: FemoModel<T> = (...args: never[]) => {
+    const fn: FemoModel<T> = (...args: any[]) => {
+      // 派生 hook 写回计算结果，已经执行过 reducer
+      if (isDerivedWrite(args[0], args[2])) return model(args[0], args[1], args[2]);
       // @ts-ignore
       const res = model.preTreat(...args);
       if (args.length === 0) return res;

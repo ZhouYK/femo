@@ -22,14 +22,12 @@ export const isRaceKept = (data: any, callback?: Callback) => (
 
 // 获取 model 最近一次还没有结束的请求
 export const latestRaceGetters = new WeakMap<FemoModel<any>, () => Promise<any> | undefined>();
-const getLatestRace = (model: FemoModel<any>) => latestRaceGetters.get(getOriginModel(model))?.();
+export const getLatestRace = (model: FemoModel<any>) => latestRaceGetters.get(getOriginModel(model))?.();
 
-// useModel 等 hook 在渲染时自动发出的请求。只记录到这次渲染提交，之后就和其他请求一样
+// useModel 等 hook 在渲染时自动发出的请求。只在这次渲染提交时有标记，之后就和其他请求一样
 const autoLoads = new WeakSet<Promise<any>>();
-export const markAutoLoad = (model: FemoModel<any>) => {
-  const race = getLatestRace(model);
+export const markAutoLoad = (race?: Promise<any>) => {
   if (race) autoLoads.add(race);
-  return race;
 };
 export const unmarkAutoLoad = (race: Promise<any>) => { autoLoads.delete(race); };
 export const isAutoLoading = (model: FemoModel<any>) => {
