@@ -1,5 +1,40 @@
 # 更新日志
 
+## 3.4.8
+
+修复 `useDerivedStateWithModel` 会取消 `useModel` 的请求，以及 `loading` 可能一直不结束的问题，公开的 API 没有变化。
+
+### useDerivedStateWithModel
+
+以下问题见 [#163](https://github.com/ZhouYK/femo/pull/163)：
+
+- 修复首次加载，或者切换依赖时，会取消 `useModel` 自动发出的请求，页面一直没有数据的问题
+- 修复 model 在其他地方更新后，即使写回的数据没有变化，也会取消请求的问题
+- 修复传入 `useModel` 等 hook 返回的 model 时，在其他地方更新 model 后收不到通知的问题
+- 修复 reducer 每次返回新的对象，或者使用 merge 策略时，多个 `useDerivedStateWithModel` 使用同一个 model 会无限渲染的问题
+
+⚠️ 以下行为有变化：
+
+- 写回 model 时不再重复执行 reducer；merge 策略下，写回的数据没有变化时不再触发 `onChange`
+- 传入 `useModel` 返回的 model，同一个组件的两个 `useDerivedStateWithModel` 都改变数据时，以第一个的结果为准，和直接传入 model 一致
+- 写回 model 时，如果没有取消请求，`useModel` 返回的 `successful` 和 `error` 不再被清除
+- 请求还没有完成时，用 `model(data)` 更新，请求不再被误取消，返回后会覆盖 `data`，和没有使用 `useDerivedStateWithModel` 时一致。需要取消请求时使用 `model.race(data)`
+
+### 请求状态
+
+以下问题见 [#162](https://github.com/ZhouYK/femo/pull/162)：
+
+- 修复切换依赖后 `loading` 可能一直不结束的问题：React 17、18 的 StrictMode 开发模式，以及 React 18、19 中使用 `startTransition` 切换时
+- 修复 React 17、18 的 StrictMode 开发模式下，切换依赖重新请求时不显示 `loading` 的问题
+
+### 已知问题
+
+- `useDerivedStateWithModel` 写回的数据有变化时，手动发出的请求（`model.race(...)`、`useModel` 返回的 `service`）仍然会被取消，和之前的版本一样。切换参数时需要重新请求，请放在 `useModel` 的 service 中，由依赖触发
+- 请求期间才挂载的 `useDerivedStateWithModel` 会取消请求，和之前的版本一样
+- `suspense` 首次加载期间，`useDerivedStateWithModel` 的依赖又变化时，请求返回后会覆盖计算的结果
+- `suspense.persist` 和 `startTransition` 一起使用时，请求的数据可能被 `useDerivedStateWithModel` 重新计算的结果覆盖，和之前的版本一样
+- 3.4.7 以及 3.4.2、3.4.3 中列出的已知问题，除了 #125、#128 以外仍然存在
+
 ## 3.4.7
 
 修复 merge 策略下旧请求的数据覆盖新数据的问题，公开的 API 没有变化，可以直接升级。没有使用 merge 策略（`updatePolicy: 'merge'`）的项目不受影响。
