@@ -50,7 +50,7 @@ describe('overlapped async updates', () => {
     expect(container.textContent).toBe('1');
   });
 
-  // merge 策略下，多个 race 不会互相取消
+  // merge 策略下，race 同样只保留最后一个
   test('race with merge policy', async () => {
     const { model, onCommit, container, race } = setup({});
     model.config({ updatePolicy: 'merge' });
@@ -60,10 +60,10 @@ describe('overlapped async updates', () => {
       race(later({ b: 2 }, 60));
     });
     await later(undefined, 120);
-    expect(model()).toEqual({ a: 1, b: 2 });
-    expect(container.textContent).toBe('{"a":1,"b":2}');
-    // loading 一次，每个请求完成各一次
-    expect(onCommit.mock.calls).toEqual([[{}], [{ a: 1 }], [{ a: 1, b: 2 }]]);
+    expect(model()).toEqual({ b: 2 });
+    expect(container.textContent).toBe('{"b":2}');
+    // loading 一次，最后一个请求完成一次
+    expect(onCommit.mock.calls).toEqual([[{}], [{ b: 2 }]]);
   });
 
   test('a single update commits once for loading and once for data', async () => {

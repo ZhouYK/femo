@@ -10,6 +10,7 @@ import {
 } from './constants';
 import { isDerivedWrite, isRaceKept, latestRaceGetters } from './derivedWrite';
 import genRaceQueue, { errorFlags, promiseDeprecatedError } from './genRaceQueue';
+import createMergeHint from './mergeHint';
 import { followSuccessor } from './raceFollow';
 import runtimeVar from './runtimeVar';
 import subscribe, { callbackCount } from './subscribe';
@@ -141,30 +142,25 @@ function glue(...args: any[]) {
   let fn: any;
 
   const rq = genRaceQueue();
-  // 还没有结束、也没有被取代的 race。只有 merge 策略下会同时有多个
-  let races: { promise: Promise<any>; merged: boolean }[] = [];
+  // 最近一次还没有结束的 race，之前的都已经被取代
+  let latestRace: Promise<any> | undefined;
+  const mergeHint = createMergeHint();
+  const shouldHint = () => isDevelopment() && glueConfig?.updatePolicy === GlueConflictPolicy.merge;
   const deleteRace = (promise: Promise<any>) => {
-    races = races.filter((item) => item.promise !== promise);
+    if (latestRace === promise) latestRace = undefined;
   };
   const pushRace = (value: any, async: boolean, flag: ErrorFlag) => {
-    const item = { promise: value, merged: false };
-    // merge 策略下，之前的请求仍然会更新数据，没有被取代
-    if (glueConfig?.updatePolicy === GlueConflictPolicy.merge) {
-      const last = races[races.length - 1];
-      // rq.push 会给所有的 promise 打上标记，这里记录下来，之后切换成 replace 策略时才能知道它们没有被取代
-      if (last) last.merged = true;
-      if (async) races.push(item);
-      rq.push(value, flag);
-      return;
+    const previous = latestRace;
+    const superseded = previous !== undefined && (!isDeprecated(previous) || deprecatedByChain.has(previous));
+    latestRace = async ? value : undefined;
+    if (shouldHint()) {
+      if (async) mergeHint.start();
+      else mergeHint.write(value);
     }
-    const pending = races.filter(({ promise, merged }) => (
-      merged || !isDeprecated(promise) || deprecatedByChain.has(promise)
-    ));
-    races = async ? [item] : [];
     rq.push(value, flag);
     // 直接调用 model.race 时，由被取代的组件自己结束 loading
-    if (flag !== promiseDeprecated && pending.length) {
-      followSuccessor(pending.map(({ promise }) => promise), async ? value : null, flag === promiseDeprecatedFromLocalServicePure);
+    if (flag !== promiseDeprecated && previous && superseded) {
+      followSuccessor([previous], async ? value : null, flag === promiseDeprecatedFromLocalServicePure);
     }
   };
 
@@ -342,31 +338,26 @@ function glue(...args: any[]) {
         deleteRace(promise);
 
         // 失败的结果不参与更新，从原始数组删除 promise
-        // merge 策略下也不能用 null 占位：合并时遇到 null 会丢掉它前面的所有数据
         rq.replace(promise);
-        // 如果冲突处理是 merge 策略，不用做竞态抛错处理，直接抛出原始错误信息
-        if (glueConfig?.updatePolicy === GlueConflictPolicy.merge) {
-          return Promise.reject(e);
-        }
         raceHandle(promise, depsClearCallback, errorFlag);
         return Promise.reject(e);
       }).then(async (data) => {
         let tmpData = data;
         // 有可能 promise 没有在 onChange 和 onUpdate 的回调中被失效，而是自己正常完结的
         deleteRacePromise(promise);
+        const isLatest = latestRace === promise;
         deleteRace(promise);
 
-        // 如果冲突处理是 merge 策略，不做竞态判断
+        if (shouldHint()) {
+          if (isDeprecated(promise)) mergeHint.drop(data);
+          else if (isLatest) mergeHint.write(data);
+        }
+        // 从原始数组删除 promise
+        rq.replace(promise);
+        raceHandle(promise, depsClearCallback, errorFlag);
+        // 两种策略的竞态规则相同，只是更新数据的方式不同
         if (glueConfig?.updatePolicy === GlueConflictPolicy.merge) {
-          // 等待前面的请求完成。它们完成时已经更新了 state，这里不能再合并一次，否则会覆盖期间的其他更新
-          const arrBefore = rq.slice(0, Math.max(rq.getIndex(promise), 0)).filter(isAsync);
-          if (arrBefore.length) await Promise.allSettled(arrBefore);
-          rq.replace(promise);
           tmpData = mergeCurToPre([glueState, tmpData]);
-        } else {
-          // 从原始数组删除 promise
-          rq.replace(promise);
-          raceHandle(promise, depsClearCallback, errorFlag);
         }
         if (!silent) {
           // 异步回调中延续依赖
@@ -453,7 +444,7 @@ function glue(...args: any[]) {
 
   fn.silent = basicLogic(true);
 
-  latestRaceGetters.set(fn, () => races[races.length - 1]?.promise);
+  latestRaceGetters.set(fn, () => latestRace);
 
   fn.race = (...as: any[]) => {
     const flag = runtimeVar.runtimePromiseDeprecatedFlag;
