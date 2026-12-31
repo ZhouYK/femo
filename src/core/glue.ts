@@ -144,8 +144,12 @@ function glue(...args: any[]) {
   const rq = genRaceQueue();
   // 最近一次还没有结束的 race，之前的都已经被取代
   let latestRace: Promise<any> | undefined;
-  const mergeHint = createMergeHint();
-  const shouldHint = () => isDevelopment() && glueConfig?.updatePolicy === GlueConflictPolicy.merge;
+  let mergeHint: ReturnType<typeof createMergeHint> | undefined;
+  const getMergeHint = () => {
+    if (glueConfig?.updatePolicy !== GlueConflictPolicy.merge || !isDevelopment()) return undefined;
+    mergeHint = mergeHint || createMergeHint();
+    return mergeHint;
+  };
   const deleteRace = (promise: Promise<any>) => {
     if (latestRace === promise) latestRace = undefined;
   };
@@ -153,10 +157,8 @@ function glue(...args: any[]) {
     const previous = latestRace;
     const superseded = previous !== undefined && (!isDeprecated(previous) || deprecatedByChain.has(previous));
     latestRace = async ? value : undefined;
-    if (shouldHint()) {
-      if (async) mergeHint.start();
-      else mergeHint.write(value);
-    }
+    if (async) getMergeHint()?.start(value, glueState);
+    else getMergeHint()?.write(glueState);
     rq.push(value, flag);
     // 直接调用 model.race 时，由被取代的组件自己结束 loading
     if (flag !== promiseDeprecated && previous && superseded) {
@@ -337,6 +339,7 @@ function glue(...args: any[]) {
         deleteRacePromise(promise); // TODO 有问题
         deleteRace(promise);
 
+        getMergeHint()?.reject(promise, glueState);
         // 失败的结果不参与更新，从原始数组删除 promise
         rq.replace(promise);
         raceHandle(promise, depsClearCallback, errorFlag);
@@ -345,13 +348,9 @@ function glue(...args: any[]) {
         let tmpData = data;
         // 有可能 promise 没有在 onChange 和 onUpdate 的回调中被失效，而是自己正常完结的
         deleteRacePromise(promise);
-        const isLatest = latestRace === promise;
         deleteRace(promise);
 
-        if (shouldHint()) {
-          if (isDeprecated(promise)) mergeHint.drop(data);
-          else if (isLatest) mergeHint.write(data);
-        }
+        getMergeHint()?.resolve(promise, data, glueState, isDeprecated(promise));
         // 从原始数组删除 promise
         rq.replace(promise);
         raceHandle(promise, depsClearCallback, errorFlag);
