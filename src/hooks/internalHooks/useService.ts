@@ -6,6 +6,7 @@ import {
   LocalServiceWithPure,
   pureServiceKey
 } from '../../core/constants';
+import { markAutoLoad, unmarkAutoLoad } from '../../core/derivedWrite';
 import { isRaceError } from '../../core/genRaceQueue';
 import { CustomerPromise, SuspenseCache, useSuspenseCache } from '../../core/suspenseCache';
 import { depsDifferent, isAsync, isModel } from '../../tools';
@@ -151,6 +152,14 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
   }
 
 
+  // 渲染时自动发出的请求
+  const autoLoadRef = useRef<Promise<any> | undefined>(undefined);
+  const autoRace = (request: any) => {
+    const p = clonedModel.race(request);
+    autoLoadRef.current = markAutoLoad(model);
+    return p;
+  };
+
   const firstRenderFlagRef = useRef(true);
   const mountedRef = useRef(false);
   // 首次渲染使用的缓存
@@ -216,7 +225,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
       if (isAsync(result)) {
         if (susKey) {
           checkSuspenseCache(cacheType, susKey, result);
-          let request: Promise<any> = clonedModel.race(result);
+          let request: Promise<any> = autoRace(result);
           if (cacheType === 'scoped') {
             // 组件外的 model 会被多个请求共享。被其他请求竞争掉时，仍然使用自己的数据
             request = request.catch((err) => (isRaceError(err) ? result : Promise.reject(err)));
@@ -238,7 +247,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
           throw p
         }
         // 这里更新了loading，会跳过当次渲染
-        clonedModel.race(result);
+        autoRace(result);
       } else if (depsIsDifferent) {
         // 首次渲染出现了suspense状态下依赖变更的情况，这时会跳过上面的throw逻辑，重新执行一遍首次的请求逻辑
         // 当发现这次请求不是异步更新时，为了避免首次数据出现重置的情况（重置是发生suspense组件的特性），需要将上一次的promise throw出去以保证首次渲染时有数据
@@ -267,7 +276,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
           const result = service(clonedModel(), undefined, getDifferentIndex(depsRef.current, deps));
           if (isAsync(result)) {
             if (susPersist && susKey) checkSuspenseCache(cacheType, susKey, result);
-            const p = clonedModel.race(result);
+            const p = autoRace(result);
             if (susPersist && susKey) {
               const tmpP: CustomerPromise = p.then((data) => {
                 tmpP.success = true;
@@ -305,6 +314,13 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
       cache.delete(susKey);
     }
   }
+
+  // 这次渲染已经提交。派生 hook 在 useEffect 中写回 model，所以要等同一次提交的 effect 都执行完
+  useEffect(() => {
+    const race = autoLoadRef.current;
+    autoLoadRef.current = undefined;
+    if (race) Promise.resolve().then(() => unmarkAutoLoad(race));
+  });
 
   useEffect(() => {
     mountedRef.current = true;

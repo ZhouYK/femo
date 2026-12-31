@@ -12,6 +12,7 @@ import {
   promiseDeprecatedFromClonedModel,
   resolveCatchError,
 } from '../../core/constants';
+import { isDerivedWrite, isRaceKept } from '../../core/derivedWrite';
 import { isRaceError, } from '../../core/genRaceQueue';
 import { defaultReducer } from '../../core/glue';
 import runtimeVar from '../../core/runtimeVar';
@@ -200,8 +201,10 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
 
     Object.setPrototypeOf(fn, model);
     fn.race = (...args: any[]) => {
+      // 派生 hook 写回计算结果，不影响正在进行的请求，loading 等状态也不变
+      if (isRaceKept(args[0], args[2])) return model.race(args[0], args[1], args[2]);
       // @ts-ignore
-      const r = model.preTreat(...args);
+      const r = isDerivedWrite(args[0], args[2]) ? args[0] : model.preTreat(...args);
       return runtimePromiseDeprecatedVarAssignment(() => raceWithStatus(r, args[2]), promiseDeprecatedFromClonedModel);
     };
 

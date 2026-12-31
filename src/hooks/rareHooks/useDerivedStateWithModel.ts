@@ -1,11 +1,12 @@
 import * as React from 'react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { isAutoLoading, markDerivedWrite } from '../../core/derivedWrite';
 import { defaultReducer } from '../../core/glue';
 import runtimeVar from '../../core/runtimeVar';
 import { isServer } from '../../core/serverRelease';
 import subscribe from '../../core/subscribe';
 import { Callback, FemoModel } from '../../../index';
-import { depsDifferent, isArray, isModel } from '../../tools';
+import { depsDifferent, getOriginModel, isArray, isModel } from '../../tools';
 import useReattach from '../internalHooks/useReattach';
 import useServerRelease from '../internalHooks/useServerRelease';
 
@@ -74,11 +75,14 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     refresh({});
   }, []);
 
+  // keepSilent 时由 useModel 刷新组件，不需要监听
+  const subscribeModel = (m: FemoModel<S>) => subscribe([keepSilentRef.current ? m : getOriginModel(m)], subscribeCallback, false, true);
+
   // 如果需要监听 model 变化
   // cleanup 之后不新增订阅，等 effect 重新执行时再绑定
   if (!detachedRef.current && modelRef.current !== model) {
     unsubCallbackRef.current?.();
-    unsubCallbackRef.current = subscribe([model], subscribeCallback, false, true);
+    unsubCallbackRef.current = subscribeModel(model);
     release(unsubCallbackRef.current);
   }
   const modelChanged = modelRef.current !== model;
@@ -91,8 +95,16 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
 
   // 通知 model 的其他监听者，不包括自己
   const writeModel = useCallback(() => {
+    const currentModel = modelRef.current as FemoModel<S>;
+    // 写回的数据有变化时，之前的请求已经过时，需要取消，否则返回后会覆盖计算的结果。
+    // useModel 在同一次渲染中自动发出的请求除外，它就是为新的数据发出的
+    markDerivedWrite(
+      subscribeCallback,
+      isAutoLoading(currentModel) || (!writtenRef.current && Object.is(currentModel(), noticeChangeRef.current)),
+    );
+    writtenRef.current = false;
     runtimeVar.runtimeFromDerived = true;
-    (modelRef.current as FemoModel<S>).race(noticeChangeRef.current, defaultReducer, subscribeCallback);
+    currentModel.race(noticeChangeRef.current, defaultReducer, subscribeCallback);
     runtimeVar.runtimeFromDerived = false;
   }, []);
 
@@ -317,7 +329,7 @@ const useDerivedStateWithModel = <S = any>( model: FemoModel<S>, callback: (stat
     const { state, depStates } = detachedDataRef.current as NonNullable<typeof detachedDataRef.current>;
     detachedDataRef.current = undefined;
     const currentModel = modelRef.current as FemoModel<S>;
-    unsubCallbackRef.current = subscribe([currentModel], subscribeCallback, false, true);
+    unsubCallbackRef.current = subscribeModel(currentModel);
     analyzeDeps(cachedDeps.current);
 
     const s = currentModel();
