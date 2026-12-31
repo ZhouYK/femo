@@ -1,5 +1,23 @@
 # 更新日志
 
+## 3.4.6
+
+修复 merge 策略下请求失败时丢失数据的问题，公开的 API 没有变化，可以直接升级。没有使用 merge 策略（`updatePolicy: 'merge'`）的项目不受影响。
+
+### 数据更新
+
+- 修复 merge 策略下，同时进行的多个 `race` 中，先发出的失败、后发出的成功时，model 中原有的数据丢失的问题（[#147](https://github.com/ZhouYK/femo/pull/147)）。`useModel` 的 service 也一样。3.2.0 加入 merge 策略时就有这个问题
+
+### 文档
+
+- 说明怎样自己取消被取代的请求（[#148](https://github.com/ZhouYK/femo/pull/148)）
+- 说明 `watch` 的多个依赖需要一起更新时，合成一个节点（[#142](https://github.com/ZhouYK/femo/pull/142)）
+
+### 已知问题
+
+- merge 策略下，还有 `race` 没有完成时，用同步数据更新 model（`model(...)` 或 `model.race(...)`），相同的字段可能被更早发出的 `race` 的结果覆盖
+- 3.4.2、3.4.3 中列出的已知问题，除了 #125、#128 以外仍然存在
+
 ## 3.4.5
 
 修复 React 16.8 到 16.13 不能引入 femo 的问题，并减小打包体积。功能和公开的 API 没有变化，可以直接升级。
