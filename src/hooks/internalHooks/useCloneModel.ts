@@ -12,6 +12,7 @@ import {
   promiseDeprecatedFromClonedModel,
   resolveCatchError,
 } from '../../core/constants';
+import { isDerivedWrite, isRaceKept } from '../../core/derivedWrite';
 import { isRaceError, } from '../../core/genRaceQueue';
 import { defaultReducer } from '../../core/glue';
 import runtimeVar from '../../core/runtimeVar';
@@ -59,23 +60,26 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
   const tracker = useRaceTracker(false);
 
 
-  const [status, updateStatus] = useState<LoadingStatus>(() => {
+  // 渲染时也会更新状态。渲染可能被重复执行（StrictMode）或者放弃（transition 中挂起），通过 useState 更新会丢失，
+  // 而依赖、请求等记录在 ref 中，不会再次更新，loading 就一直不会结束。所以状态也记录下来，渲染时读取最新的
+  const [statusHolder] = useState<{ current: LoadingStatus }>(() => {
     if (isModel(control)) {
       underControl.current = true;
       const r = (control as FemoModel<ServiceControl>)();
       if (r.successful) {
         model.silent(r.data);
       }
-      return {
+      return { current: {
         loading: r.loading,
         successful: r.successful,
-      }
+      } };
     }
-    return {
+    return { current: {
       loading: false,
       successful: false,
-    }
+    } };
   });
+  const [, show] = useState(statusHolder.current);
 
   // force：状态没有变化时也刷新组件
   const syncUpdateStatus = (s: LoadingStatus, force = false) => {
@@ -83,19 +87,20 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
       pendingStatusRef.current = s;
       return;
     }
-    updateStatus((prevState) => {
-      // 如果相等，则不更新
-      if (
-        !force
-        && prevState.loading === s.loading
-        && prevState.successful === s.successful
-        && Object.is(prevState.error ?? null, s.error ?? null)
-      ) return prevState;
-      return {
+    const prevState = statusHolder.current;
+    if (
+      force
+      || prevState.loading !== s.loading
+      || prevState.successful !== s.successful
+      || !Object.is(prevState.error ?? null, s.error ?? null)
+    ) {
+      statusHolder.current = {
         ...prevState,
         ...s,
-      }
-    });
+      };
+    }
+    // 相等时也要调用，由 React 判断是否更新：上一次更新可能在挂起的 transition 中，页面显示的还是之前的状态
+    show(statusHolder.current);
   }
 
   const syncFromControl = (state: ServiceControl) => {
@@ -176,7 +181,9 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
 
     // ModelMethod<T>
     // @ts-ignore
-    const fn: FemoModel<T> = (...args: never[]) => {
+    const fn: FemoModel<T> = (...args: any[]) => {
+      // 派生 hook 写回计算结果，已经执行过 reducer
+      if (isDerivedWrite(args[0], args[2])) return model(args[0], args[1], args[2]);
       // @ts-ignore
       const res = model.preTreat(...args);
       if (args.length === 0) return res;
@@ -200,8 +207,10 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
 
     Object.setPrototypeOf(fn, model);
     fn.race = (...args: any[]) => {
+      // 派生 hook 写回计算结果，不影响正在进行的请求，loading 等状态也不变
+      if (isRaceKept(args[0], args[2])) return model.race(args[0], args[1], args[2]);
       // @ts-ignore
-      const r = model.preTreat(...args);
+      const r = isDerivedWrite(args[0], args[2]) ? args[0] : model.preTreat(...args);
       return runtimePromiseDeprecatedVarAssignment(() => raceWithStatus(r, args[2]), promiseDeprecatedFromClonedModel);
     };
 
@@ -249,7 +258,7 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
   useRaceTrackerEffect(tracker, syncUpdateStatus);
 
   return [cacheClonedModelRef.current, {
-    ...status,
+    ...statusHolder.current,
   }];
 }
 

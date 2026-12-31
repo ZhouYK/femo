@@ -1,4 +1,4 @@
-import { HandleFunc } from '../index';
+import { FemoModel, HandleFunc } from '../index';
 import {promiseTouchedByModel, gluerUniqueFlagKey, gluerUniqueFlagValue} from './core/constants';
 import runtimeVar from './core/runtimeVar';
 
@@ -28,6 +28,12 @@ export const isTagged = (p: Promise<any>) => {
 export const isModel = (model: any) => {
   if (!model) return false;
   return model[gluerUniqueFlagKey] === gluerUniqueFlagValue;
+}
+
+// useModel 等 hook 返回的 model 是包装过的，原型是传入的 model。只有传入的 model 会通知监听者
+export const getOriginModel = <T>(model: FemoModel<T>): FemoModel<T> => {
+  const origin = Object.getPrototypeOf(model);
+  return isModel(origin) ? getOriginModel(origin) : model;
 }
 
 export const composeReducer = <S, D, >(...args: HandleFunc<S, D, any>[]) => {
