@@ -2,7 +2,7 @@
 import { FC } from 'react';
 import {
   ErrorFlag, FemoModel, genRaceQueue, genRegister, glue, Inject, InjectProps, LoadingStatus, LocalServiceHasStatus,
-  RacePromise, runtimeVar, SuspenseProvider, useBatchDerivedModel, useDerivedModel, useLocalService, useModel,
+  RacePromise, SuspenseProvider, useBatchDerivedModel, useDerivedModel, useLocalService, useModel,
 } from 'femo';
 
 type User = { id: number; name: string };
@@ -37,7 +37,6 @@ const promise: RacePromise = Promise.resolve();
 promise[flag] = true;
 promise.promiseDeprecatedFromLocalService = true;
 genRaceQueue().push(promise, flag);
-export const runtimeFlag: ErrorFlag = runtimeVar.runtimePromiseDeprecatedFlag;
 
 const List: FC<InjectProps & { title: string }> = ({ suspenseKeys }) => { suspenseKeys.map((key) => key.length); return null; };
 export const InjectedList: FC<{ title: string }> = Inject(List)(1);

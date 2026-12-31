@@ -5,7 +5,7 @@ import { JSDOM } from 'jsdom';
 import * as React from 'react';
 // 加载时还没有 window，但是之后会提交组件，和 Ink、react-test-renderer 的情况一致
 import {
-  FemoModel, glue, useDerivedModel, useDerivedState, useDerivedStateWithModel, useModel, useSubscribe, SuspenseProvider,
+  FemoModel, glue, useDerivedModel, useDerivedState, subscribe, useDerivedStateWithModel, useModel, SuspenseProvider,
 } from '../../src';
 import { pendingSet, serverReleaseConfig } from '../../src/core/serverRelease';
 import unsubscribe, { callbackToModelsMap } from '../../src/core/unsubscribe';
@@ -127,11 +127,11 @@ describe('commit without window', () => {
     expect(list()).toEqual([]);
   });
 
-  test('useSubscribe', async () => {
+  test('subscribe in useEffect', async () => {
     const model = glue(1);
     const calls: number[] = [];
     const App = () => {
-      useSubscribe([model], (s) => { calls.push(s); });
+      React.useEffect(() => subscribe([model], (s) => { calls.push(s); }), []);
       return null;
     };
     const { unmount } = mount(<App />);

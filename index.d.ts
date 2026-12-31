@@ -18,17 +18,6 @@ export interface ManualException {
 
 export type HandleFunc<S, D, CR> = (state: S, data: D) => CR;
 
-/**
- * @deprecated please use GlueReturnFn instead
-  */
-export type GluerReturnFn<S> = {
-  (): S;
-  <D = undefined, CR = S>(customHandler: HandleFunc<S, D, CR>): CR extends Promise<any> ? Promise<S> : S;
-  <D>(data: D): D extends Promise<any> ? Promise<S> : S;
-  <D = Partial<S>, CR = S>(data: D, customHandler: HandleFunc<S, D, CR>): CR extends Promise<any> ? Promise<S> : S;
-  <D = Partial<S>, CR = S>(data: D, customHandler: HandleFunc<S, D, CR>, mutedCallback: Callback): CR extends Promise<any> ? Promise<S> : S;
-}
-
 export type GlueReturnFn<S> = {
   (): S;
   <D = undefined, CR = S>(customHandler: HandleFunc<S, D, CR>): CR extends Promise<any> ? Promise<S> : S;
@@ -75,10 +64,6 @@ export interface SuspenseOptions {
 }
 
 export interface ServiceOptions<S = any> {
-  /** @deprecated
-   *  please use suspense.key
-   * */
-  suspenseKey?: string; // 非空字符串
   suspense?: SuspenseOptions;
   control?: Control<S>; // 外部传入的 model 用于同步状态
   onChange?: (nextState: S, prevState: S) => void; // 节点数据变更时向外通知，一般对组件外使用（组件内的有useDerivedxxx系列）
@@ -135,12 +120,6 @@ export type ModelMethod<S> = {
   preTreat: GlueReturnFn<S>;
 };
 
-/**
- *
- * @deprecated 请使用 FemoModel 代替
- */
-export type GluerReturn<S> = GlueReturnFn<S> & ModelMethod<S>;
-
 export type FemoModel<S> = GlueReturnFn<S> & ModelMethod<S>;
 export interface InjectProps {
   suspenseKeys: string[];
@@ -179,39 +158,7 @@ export interface DerivedSpace<S, T = any> {
   callback: (nextSource: T, prevSource: T, state: S, previousStatus: PreviousDerivedStatus) => S;
 }
 
-export interface RuntimeUpdateOrigin {
-  updateType: 1; // 1 代表通过 useModel 更新（目前只有 useModel 才允许 service 更新）; 其他代表直接通过 model 更新；
-  callbackIds: number[]; // 回调函数的唯一标识（ onUpdate、onChange、subscribe 注册的 callback 的 id）
-}
-
-export interface RuntimeVar {
-  runtimePromiseDeprecatedFlag: ErrorFlag;
-  runtimeDepsModelCollectedMap: Map<FemoModel<any>, number>;
-  runtimeRacePromiseContext: string;
-  runtimeUpdateOrigin: RuntimeUpdateOrigin | null;
-  runtimeUpdateOriginId: number | null;
-  runtimeBeginOriginId: number | null;
-  runtimeBindType: BindType;
-  runtimeListenType: ListenType;
-  runtimeRacePromisesCollectedSet: Set<RacePromise> | null;
-  runtimeNoPreTreat: boolean;
-  runtimeFromDerived: boolean;
-}
-
 export const promiseDeprecatedError: string;
-
-/**
- * @deprecated please use glue instead
- */
-export function gluer<S, D = any, R = any>(fn: HandleFunc<S, D, R>) : FemoModel<S>;
-/**
- * @deprecated please use glue instead
- */
-export function gluer<S, D = any>(initialState: S) : FemoModel<S>;
-/**
- * @deprecated please use glue instead
- */
-export function gluer<S , D = any, R = any>(fn:  HandleFunc<S, D, R>, initialState: S) : FemoModel<S>;
 
 export function glue<S, D = any, R = any>(fn: HandleFunc<S, D, R>) : FemoModel<S>;
 export function glue<S, D = any>(initialState: S) : FemoModel<S>;
@@ -233,10 +180,6 @@ export function genRegister<M>(): {
 
 export function useModel<S = any, D = any>(initState: FemoModel<S> | S | (() => S), service?: Service<S, D>, deps?: any[], options?: ServiceOptions<S>): [S, FemoModel<S>, ServiceStatus<S, D>];
 
-/**
- * @deprecated 请使用 useModel 代替
- */
-export function useIndividualModel<S = any, D = any>(initState: S | (() => S), service?: Service<S, D>, deps?: any[], options?: ServiceOptions<S>): [S, FemoModel<S>, ServiceStatus<S, D>];
 export function useDerivedModel<S = any, P = any>(initState: S | (() => S), source: P, callback: (nextSource: P, prevSource: P, state: S) => S): [S, FemoModel<S>, LoadingStatus];
 export function useBatchDerivedModel<S, D extends DerivedSpace<S>[]>(initState: S | (() => S), ...derivedSpace: D): [S, FemoModel<S>, LoadingStatus];
 
@@ -244,15 +187,6 @@ export function useLocalService<S, D>(service: LocalService<S, D>, options?: Ind
 
 export function useDerivedState<S = any>(initState: S | (() => S), callback: (state: S) => S, deps: any[]): [S, FemoModel<S>, LoadingStatus];
 export function useDerivedState<S = any>(callback: (state: S) => S, deps: any[]): [S, FemoModel<S>, LoadingStatus];
-
-/**
- * @deprecated please use useUpdateEffect instead
- */
-export function useLight(callback: () => any, deps: any[]): void;
-/**
- * @deprecated please use useUpdateEffect instead
- */
-export function useSkipOnce(callback: () => any, deps: any[]): void;
 
 export function useUpdateEffect(callback: () => any, deps: any): void;
 
@@ -267,10 +201,7 @@ export function useDerivedStateWithModel<S = any>(mode: FemoModel<S>, callback: 
 
 // export function useBatchDerivedStateToModel<S , D extends DerivedSpace<S>[]>(model: FemoModel<S>, ...derivedSpace: D): [S];
 // export function useDerivedStateToModel<P = any, S = any>(source: P, model: FemoModel<S>, callback: (nextSource: P, prevSource: P, state: S) => S, perf?: boolean): [S];
-// export function useSubscribe(deps: FemoModel<any>[], callback: (...args: any[]) => void, callWhenSub?: boolean): void;
 // export function useException(...args: ExceptionJudge[]): ManualException;
-
-export const runtimeVar: RuntimeVar
 
 export const GlueConflictPolicy: {
   [k: string]: GlueConfig['updatePolicy'];

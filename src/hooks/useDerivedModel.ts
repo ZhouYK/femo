@@ -3,7 +3,7 @@ import useDerivedStateToModel from './rareHooks/useDerivedStateToModel';
 import { FemoModel, LoadingStatus } from '../../index';
 
 /**
- * 在实际运用中发现，如果要使用useDerivedStateToModel，经常会先用useIndividualModel创建一个model。索性就把二者合成一个，方便使用
+ * 在实际运用中发现，如果要使用useDerivedStateToModel，经常会先用useModel创建一个model。索性就把二者合成一个，方便使用
  * @param initState
  * @param source
  * @param callback

@@ -1,6 +1,6 @@
 import React, { FC } from 'react';
 import { InjectProps } from '../../../index';
-import { useIndividualModel, Inject } from '../../../src';
+import { useModel, Inject } from '../../../src';
 
 interface Props extends InjectProps {
   a: number;
@@ -18,7 +18,7 @@ const Child: FC<Props> = (props) => {
     })
   }
 
-  const [r] = useIndividualModel(0, getList, [a, b], {
+  const [r] = useModel(0, getList, [a, b], {
     suspense: {
       key: suspenseKeys[0],
       persist: true,

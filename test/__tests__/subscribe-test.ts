@@ -1,5 +1,5 @@
 import * as family from '../models/family';
-import {gluer, subscribe} from "../../src";
+import {glue, subscribe} from "../../src";
 import unsubscribe, { modelToCallbacksMap, callbackToModelsMap } from '../../src/core/unsubscribe';
 
 beforeAll(() => {
@@ -94,7 +94,7 @@ describe('subscribe tests', () => {
   });
 
   test('silent test', () => {
-    const basic = gluer(null);
+    const basic = glue(null);
     const mockCall = jest.fn((data) => {
       return data;
     });
@@ -112,7 +112,7 @@ describe('subscribe tests', () => {
   });
 
   test('multiple callbacks', () => {
-    const test = gluer(1);
+    const test = glue(1);
     const deps = [test];
 
     expect(modelToCallbacksMap.size).toBe(0);

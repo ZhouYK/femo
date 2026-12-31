@@ -1,4 +1,4 @@
-import { BindType, Callback, ErrorFlag, FemoModel, HandleFunc, RacePromise, RuntimeUpdateOrigin } from '../../index';
+import { BindType, Callback, ErrorFlag, FemoModel, HandleFunc, RacePromise } from '../../index';
 import { composeReducer, isArray, isAsync, isDevelopment, isTagged, mergeCurToPre, tagPromise } from '../tools';
 import {
   defaultGlueConfig, GlueConflictPolicy,
@@ -11,13 +11,13 @@ import {
 import { isDerivedWrite, isRaceKept, latestRaceGetters } from './derivedWrite';
 import genRaceQueue, { errorFlags, promiseDeprecatedError } from './genRaceQueue';
 import { followSuccessor } from './raceFollow';
-import runtimeVar from './runtimeVar';
+import runtimeVar, { RuntimeUpdateOrigin } from './runtimeVar';
 import subscribe, { callbackCount } from './subscribe';
 import { callbackToModelsMap, modelToCallbacksMap, modelToRacePromisesMap } from './unsubscribe';
 
 export const defaultReducer = (_state: any, data: any) => data;
 export const defaultReducerLast = (state: any, _data: any) => state;
-const warning = '你只传入了一个函数参数给gluer，这会被认为是reducer函数而不是初始值。如果你想存储一个函数类型的初始值，请传入两个参数：reducer和初始值。' +
+const warning = '你只传入了一个函数参数给glue，这会被认为是reducer函数而不是初始值。如果你想存储一个函数类型的初始值，请传入两个参数：reducer和初始值。' +
   'reducer可以是最简单：(data, state) => data。这个的意思是：传入的数据会直接用来更新state。';
 const getWarning = (rd: HandleFunc<any, any, any>) => `${warning}${rd.toString()}`;
 

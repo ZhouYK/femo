@@ -9,7 +9,7 @@ import {
 import { getLatestRace, markAutoLoad, unmarkAutoLoad } from '../../core/derivedWrite';
 import { isRaceError } from '../../core/genRaceQueue';
 import { CustomerPromise, SuspenseCache, useSuspenseCache } from '../../core/suspenseCache';
-import { depsDifferent, isAsync, isModel } from '../../tools';
+import { depsDifferent, isAsync, isDevelopment, isModel } from '../../tools';
 import { runtimePromiseDeprecatedVarAssignment } from './useCloneModel';
 import useCommitEffect from './useCommitEffect';
 
@@ -37,6 +37,14 @@ const checkSuspenseCache = (type: SuspenseCache['type'], key: string, result: an
   // 请求已经发出，避免失败时出现未处理的异常
   Promise.resolve(result).catch(() => undefined);
   throw new Error(`femo: 服务端渲染时使用 suspense.key（${key}），需要在 Suspense 外层添加 SuspenseProvider，每个请求渲染一个`);
+};
+
+// 4.0 移除了 suspenseKey。没有类型检查的项目中，传入后没有任何效果，也不会报错
+let warned = false;
+const checkRemovedOptions = (options: any) => {
+  if (warned || !isDevelopment() || !options?.suspenseKey) return;
+  warned = true;
+  console.error('femo: options.suspenseKey 已经在 4.0 中移除，请改为 options.suspense.key');
 };
 
 export const suspenseExpireConfig = {
@@ -114,8 +122,9 @@ const expireSuspenseCache = ({ promises, deps }: SuspenseCache, key: string) => 
 };
 
 const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, service?: Service<T, D>, deps?: any[], options?: ServiceOptions): [LocalService<T, D>] => {
-  const { suspenseKey, suspense, control, autoLoad, } = options || {};
-  const susKey = suspenseKey || suspense?.key;
+  const { suspense, control, autoLoad, } = options || {};
+  const susKey = suspense?.key;
+  checkRemovedOptions(options);
   const suspenseCache = useSuspenseCache();
   const { type: cacheType, promises: cache, deps: cacheDeps } = suspenseCache;
   const depsRef = useRef<any[] | undefined>(deps);
@@ -180,7 +189,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
     depsIsDifferent = depsDifferent(dps, deps);
     if (!depsIsDifferent) {
       if (promise.success) {
-        // 如果是useIndividualModel或者在发生throw的组件中生成的model，会在初始Suspense完成后完全重新生成（发生Suspense组件的特性：会恢复到throw前状态，再次尝试执行）
+        // 如果是组件内的model，或者在发生throw的组件中生成的model，会在初始Suspense完成后完全重新生成（发生Suspense组件的特性：会恢复到throw前状态，再次尝试执行）
         // 所以这里需要将最后的data静默更新到model中去
         const usedByModel = isFirstLoad && promise.used?.model === model;
         if (!usedByModel) {

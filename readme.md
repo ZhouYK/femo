@@ -515,7 +515,7 @@ someModel.config({
 - <a href="#useUpdateEffect">useUpdateEffect</a>
 - <a href="#useLocalService">useLocalService</a>
 
-已废弃的 API 见<a href="#deprecated">废弃的 API</a>。
+从 3.x 升级时，移除的 API 和替代写法见 [CHANGELOG](https://github.com/ZhouYK/femo/blob/master/CHANGELOG.md) 中 4.0.0 的迁移说明。
 
 
 ## <span id="useModel">useModel</span>
@@ -910,21 +910,12 @@ const UserCard = ({ id }) => {
 
 在服务端渲染时使用，需要添加 <a href="#SuspenseProvider">SuspenseProvider</a>。
 
-> ⚠️ useSubscribe 已废弃，将在 4.0 移除。它在渲染时订阅，组件挂起时这次渲染会被丢弃，但订阅会残留，导致回调重复执行，组件卸载后也不会停止（[#75](https://github.com/ZhouYK/femo/issues/75)）。
-
 需要在组件中监听 model 时，在 useEffect 中使用 <a href="#subscribe">subscribe</a>：
 
 ```js
 const model = glue(0);
 
-// ❌ Content 会挂起，model 更新一次，report 会执行多次
-const Content = () => {
-  useSubscribe([model], (value) => report(value));
-  const [data] = useModel(null, getData, [], { suspense: { key: 'content' } });
-  return <div>{data}</div>;
-};
-
-// ✅ 组件挂载后才订阅，卸载时取消订阅
+// 组件挂载后才订阅，卸载时取消订阅
 const Content = () => {
   useEffect(() => subscribe([model], (value) => report(value)), []);
   const [data] = useModel(null, getData, [], { suspense: { key: 'content' } });
@@ -932,7 +923,7 @@ const Content = () => {
 };
 ```
 
-和 useSubscribe 不同的地方：
+需要注意：
 
 - 渲染之后、挂载之前的更新不会通知。默认会在挂载时用最新的值执行一次回调，不需要时将第三个参数设为 false
 - 回调中用到 props 或 state 时，需要放到 useEffect 的依赖中，否则拿到的是旧值。依赖变化时会重新订阅，默认也会再执行一次回调
@@ -1049,23 +1040,9 @@ service 中也不要对组件外的 model 使用 race：不同用户的请求会
 
 #### 其他
 
-- 使用 suspense.key（包括已废弃的 suspenseKey）时，需要添加 <a href="#SuspenseProvider">SuspenseProvider</a>，否则会报错（3.3.4 及更早的版本中，不同的请求可能会串用数据）
+- 使用 suspense.key 时，需要添加 <a href="#SuspenseProvider">SuspenseProvider</a>，否则会报错（3.3.4 及更早的版本中，不同的请求可能会串用数据）
 - 服务端的数据不会传给浏览器，水合时会重新请求
 - genRegister 返回的 useRegister 会在渲染时注册 model，服务端不会自动注销
-
-### <span id="deprecated">废弃的 API</span>
-
-下面的 API 目前仍然可以使用，但不建议在新代码中使用：
-
-| 废弃的 API | 替代方案 |
-| :---- | :---- |
-| <span id="useIndividualModel">useIndividualModel</span> | <a href="#useModel">useModel</a>，参数和返回一致，直接替换即可 |
-| useLight、useSkipOnce | <a href="#useUpdateEffect">useUpdateEffect</a>，参数一致，直接替换即可 |
-| gluer | <a href="#glue">glue</a>，参数和返回一致，直接替换即可 |
-| options.suspenseKey | <a href="#options">options.suspense.key</a> |
-| 类型 GluerReturn | FemoModel |
-| 类型 GluerReturnFn | GlueReturnFn |
-
 
 ## 类型支持
 

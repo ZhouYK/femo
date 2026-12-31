@@ -1,24 +1,24 @@
 import glue from '../../src/core/glue';
 import {subscribe} from "../../src";
 
-describe('gluer normal test',  () => {
-  test('gluer => function', () => {
+describe('glue normal test',  () => {
+  test('glue => function', () => {
     expect(glue).toBeInstanceOf(Function);
   });
 
-  test('gluer`s return => function', () => {
+  test('glue`s return => function', () => {
     const gr = glue(0);
     expect(gr).toBeInstanceOf(Function);
   });
 });
-// describe('gluer exception test', () => {
+// describe('glue exception test', () => {
 //   test('when pass two arguments, but the first isn`t function', () => {
 //     // @ts-ignore
-//     expect(() => gluer('123', 123)).toThrow('first argument must be function');
+//     expect(() => glue('123', 123)).toThrow('first argument must be function');
 //   });
 // });
 
-describe('gluer update data test', () => {
+describe('glue update data test', () => {
   const name = glue('小光');
   const age = glue((state: number, data: number) => {
     if (typeof data === 'number') {

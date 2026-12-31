@@ -1,12 +1,12 @@
-import useIndividualModel from "../../src/hooks/useIndividualModel";
+import useModel from "../../src/hooks/useModel";
 import {act, renderHook} from "../utils/react";
 import { useCallback, useRef, useState } from "react";
 
 
-describe('useIndividualModel test', () => {
+describe('useModel with internal model', () => {
 
-  test('useIndividualModel basic', async () => {
-    const { result, unmount, waitForNextUpdate } = renderHook(() => useIndividualModel(0));
+  test('useModel basic', async () => {
+    const { result, unmount, waitForNextUpdate } = renderHook(() => useModel(0));
     expect(result.current[0]).toBe(0);
     act(() => {
       // 原始model
@@ -72,7 +72,7 @@ describe('useIndividualModel test', () => {
     expect(result.current[1]()).toBe(5);
   })
 
-  test('useIndividualModel service deps', async () => {
+  test('useModel service deps', async () => {
 
     const { result, unmount, waitForNextUpdate } = renderHook(() => {
       const [count, updateCount] = useState(0);
@@ -84,7 +84,7 @@ describe('useIndividualModel test', () => {
         }
         return s;
       }), []);
-      const [state,  clonedModel, { loading, successful }] = useIndividualModel(count, service, [count]);
+      const [state,  clonedModel, { loading, successful }] = useModel(count, service, [count]);
       return {
         state,
         clonedModel,
@@ -106,7 +106,7 @@ describe('useIndividualModel test', () => {
     expect(result.current.successful).toBe(true);
 
     act(() => {
-      // count的更新会引起service更新，在useIndividualModel中会用最新的service执行一次
+      // count的更新会引起service更新，在useModel中会用最新的service执行一次
       result.current.updateCount(5);
     });
 
@@ -121,7 +121,7 @@ describe('useIndividualModel test', () => {
     expect(result.current.successful).toBe(true);
 
     act(() => {
-      // count的更新会引起service更新，在useIndividualModel中会用最新的service执行一次
+      // count的更新会引起service更新，在useModel中会用最新的service执行一次
       // 但是service中做了条件判断，当count >= 6时直接返回当前的state。所以并不会执行异步，但会把 loading、successful 重置为 false
       result.current.updateCount(6);
     });

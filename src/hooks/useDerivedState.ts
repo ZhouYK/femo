@@ -10,7 +10,7 @@ const useDerivedState = (...args: any[])=> {
   let [initState, callback, deps] = args;
   if (length === 2) {
     [callback, deps] = args;
-    // useIndividualModel能区分对待函数或者直接量来进行初始化
+    // useModel能区分对待函数或者直接量来进行初始化
     initState = callback;
   }
   const [ , clonedModel, status] = useModel(initState);
