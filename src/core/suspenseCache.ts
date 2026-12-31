@@ -1,7 +1,12 @@
 import * as React from 'react';
+import type { FemoModel } from '../../index';
 import { isServer } from './serverRelease';
 
+// 只记录本轮首次挂起渲染里正在写入的 model，避免唤醒同一 model 的未挂载读取者。
+export type CacheReadToken = { active?: { model: FemoModel<any>; id: number; }; };
+
 export type CustomerPromise<T = any> = {
+  readToken?: CacheReadToken;
   success?: boolean;
   data?: T;
   error?: any;
@@ -9,7 +14,7 @@ export type CustomerPromise<T = any> = {
   // 请求结束的时间，用于识别刚结束但还没有在重试渲染中被使用的请求
   settledAt?: number;
   // 首次渲染使用过这份数据的 model，以及使用后 model 的值
-  used?: { model: any; state: any; };
+  used?: { model: any; state: any; transformed?: boolean; };
   // 因为 model 被其他更新改变而重新发起的请求
   reloads?: number;
 } & Promise<T>;
