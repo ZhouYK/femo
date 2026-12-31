@@ -21,6 +21,10 @@ test('each suspenseKey is reported once in development', async () => {
     expect(container.textContent).toBe('useruserlist');
     const keys = error.mock.calls.map(([message]) => /suspenseKey（(.*)）/.exec(String(message))?.[1]).filter(Boolean);
     expect(keys).toEqual(isDevelopment ? ['user', 'list'] : []);
+    // key 是动态生成的时候，不会一直提示
+    render(<>{Array.from({ length: 20 }, (_, index) => <App key={index} name={`item${index}`} />)}</>);
+    await wait();
+    expect(error.mock.calls.filter(([message]) => String(message).includes('suspenseKey'))).toHaveLength(isDevelopment ? 10 : 0);
   } finally {
     error.mockRestore();
   }
