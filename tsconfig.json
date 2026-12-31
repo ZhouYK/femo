@@ -19,6 +19,8 @@
     "strictNullChecks": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
+    // 只自动引入需要的类型：@babel/types 新版的类型声明需要更高版本的 TypeScript
+    "types": ["jest", "node"],
     "typeRoots": ["node_modules/@types", "typings", "index.d.ts"]
   },
   "include": ["src", "typings", "index.d.ts"]
