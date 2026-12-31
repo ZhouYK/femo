@@ -4,6 +4,42 @@
 
 - 减少多个错误边界各自使用 `Suspense` 和 `suspense.key` 加载失败后，交替点击重试却没有重新请求的情况（[#120](https://github.com/ZhouYK/femo/issues/120)）。共用一个 `Suspense` 时，仍会为互相等待的组件延长失败结果的保留时间，避免不停地请求。本次修复仅适用于调用 `useModel` 的组件自身因没有数据而抛错的情况。子组件抛错或 React 同时重试多个独立组件时，仍可能读到上次的失败结果
 
+## 3.4.7
+
+修复 merge 策略下旧请求的数据覆盖新数据的问题，公开的 API 没有变化，可以直接升级。没有使用 merge 策略（`updatePolicy: 'merge'`）的项目不受影响。
+
+### 数据更新
+
+以下问题都只出现在 merge 策略下，`useModel` 的 service 也一样（[#158](https://github.com/ZhouYK/femo/pull/158)）：
+
+- 修复同时进行多个 `race` 时，先完成的请求的数据，在后面的请求完成时又被合并一次，覆盖期间的其他更新的问题（包括 `model(...)`、`model.silent(...)`、`model.race(...)` 和 `reset`）
+- 修复多个 `race` 都在等待前面的 `race` 时，可能没有按照发出的顺序更新，最后留下更早的数据的问题
+
+同步 `race` 的数据被更早发出的请求覆盖后，以前可能在后面的请求完成时又恢复，现在不会再恢复。
+
+### 已知问题
+
+- merge 策略下，请求还没有完成时，用同步数据更新 model（`model(...)` 或 `model.race(...)`），请求完成后，相同的字段会被请求的结果覆盖。需要保留后面的数据时，可以传入 promise：`model.race(Promise.resolve(data))`，它会等前面的请求完成后再更新
+- 3.4.2、3.4.3 中列出的已知问题，除了 #125、#128 以外仍然存在
+
+## 3.4.6
+
+修复 merge 策略下请求失败时丢失数据的问题，公开的 API 没有变化，可以直接升级。没有使用 merge 策略（`updatePolicy: 'merge'`）的项目不受影响。
+
+### 数据更新
+
+- 修复 merge 策略下，同时进行的多个 `race` 中，先发出的失败、后发出的成功时，model 中原有的数据丢失的问题（[#147](https://github.com/ZhouYK/femo/pull/147)）。`useModel` 的 service 也一样。3.2.0 加入 merge 策略时就有这个问题
+
+### 文档
+
+- 说明怎样自己取消被取代的请求（[#148](https://github.com/ZhouYK/femo/pull/148)）
+- 说明 `watch` 的多个依赖需要一起更新时，合成一个节点（[#142](https://github.com/ZhouYK/femo/pull/142)）
+
+### 已知问题
+
+- merge 策略下，还有 `race` 没有完成时，用同步数据更新 model（`model(...)` 或 `model.race(...)`），相同的字段可能被更早发出的 `race` 的结果覆盖
+- 3.4.2、3.4.3 中列出的已知问题，除了 #125、#128 以外仍然存在
+
 ## 3.4.5
 
 修复 React 16.8 到 16.13 不能引入 femo 的问题，并减小打包体积。功能和公开的 API 没有变化，可以直接升级。

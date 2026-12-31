@@ -455,6 +455,32 @@ someModel.race(fetchRemote()).catch((err) => {
 
 取代它的组件被卸载时，仍然会等到更新结束。useLocalService 的 bubble 为 false 时，localService 发起的更新不影响 useModel 的状态，和直接调用 model.race 相同。
 
+#### 取消被取代的请求
+请求被取代后，femo 会丢弃它的结果，但是网络请求仍然会继续。一般不需要处理。如果请求很慢，或者响应很大，可以自己用 AbortController 取消：
+```js
+const List = ({ page }) => {
+  const lastRequest = useRef(null);
+
+  const [list] = useModel(listModel, async () => {
+    // 取消这个组件的上一个请求
+    lastRequest.current?.abort();
+    const controller = new AbortController();
+    lastRequest.current = controller;
+
+    const res = await fetch(`/api/list?page=${page}`, { signal: controller.signal });
+    return res.json();
+  }, [page]);
+
+  // ...
+};
+```
+
+取消后马上发出了新的请求，所以旧请求会被当作被取代处理：error 不会有值，loading 保持到新的请求结束。通过返回的 service 发起的请求也一样。组件外的 model.race 也可以这样写，把 AbortController 保存在变量中就行。
+
+下面两种情况不要取消：
+- 多个地方共用同一个请求，或者缓存了请求的 promise：取消后，其他地方也拿不到数据
+- 更新策略是 <a href="#config">merge</a>：之前的请求没有被取代，它的结果仍然需要，取消后会变成请求失败
+
 ### <span id="reset">reset</span>
 > 将节点数据恢复成初始值
 

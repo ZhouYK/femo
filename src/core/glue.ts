@@ -340,14 +340,13 @@ function glue(...args: any[]) {
         deleteRacePromise(promise); // TODO 有问题
         deleteRace(promise);
 
+        // 失败的结果不参与更新，从原始数组删除 promise
+        // merge 策略下也不能用 null 占位：合并时遇到 null 会丢掉它前面的所有数据
+        rq.replace(promise);
         // 如果冲突处理是 merge 策略，不用做竞态抛错处理，直接抛出原始错误信息
         if (glueConfig?.updatePolicy === GlueConflictPolicy.merge) {
-          // merge 模式原位替换
-          rq.replace(promise, null);
           return Promise.reject(e);
         }
-        // 从原始数组删除 promise
-        rq.replace(promise);
         raceHandle(promise, depsClearCallback, errorFlag);
         return Promise.reject(e);
       }).then(async (data) => {
@@ -358,26 +357,11 @@ function glue(...args: any[]) {
 
         // 如果冲突处理是 merge 策略，不做竞态判断
         if (glueConfig?.updatePolicy === GlueConflictPolicy.merge) {
-          const pIndex = rq.getIndex(promise);
-          const arrBefore = rq.slice(0, pIndex < 0 ? 0 : pIndex);
-          // merge 模式原位替换
-          rq.replace(promise, tmpData);
-          // 不处于数组的开始，则需要等待前面的数据 ready
-          if (arrBefore?.length) {
-            const dataArr = await Promise.allSettled(arrBefore);
-            const values: any[] = [];
-            // 失败的结果不参与更新
-            dataArr?.forEach((d) => {
-              if (d.status === 'fulfilled') {
-                values.push(d?.value);
-              }
-            })
-            tmpData = mergeCurToPre([glueState, ...values, tmpData])
-          } else {
-            // 处于数组的开始，前面没有可更新的数据，则可以直接更新 state
-            // 或者异常情况：promise 不存在于数组中，还是去更新 state
-            tmpData = mergeCurToPre([glueState, tmpData]);
-          }
+          // 等待前面的请求完成。它们完成时已经更新了 state，这里不能再合并一次，否则会覆盖期间的其他更新
+          const arrBefore = rq.slice(0, Math.max(rq.getIndex(promise), 0)).filter(isAsync);
+          if (arrBefore.length) await Promise.allSettled(arrBefore);
+          rq.replace(promise);
+          tmpData = mergeCurToPre([glueState, tmpData]);
         } else {
           // 从原始数组删除 promise
           rq.replace(promise);
