@@ -1,5 +1,21 @@
 # 更新日志
 
+## 3.4.9
+
+修复 service 抛错或者组件挂起后，过期的请求可能没有取消的问题，公开的 API 没有变化，可以直接升级。
+
+### 数据更新
+
+- 修复 `useModel` 的 service 抛错，或者组件因为 `suspense.key` 挂起后，在 `onChange` 中发出的链式请求不能被下一次更新取消，过期的数据写进 model 的问题。浏览器和服务端渲染都会遇到（[#146](https://github.com/ZhouYK/femo/pull/146)）
+
+### 构建
+
+- 升级构建工具（Babel、terser 等），构建产物的写法有变化，UMD 略小，逻辑和支持的语法不变（[#165](https://github.com/ZhouYK/femo/pull/165)）
+
+### 已知问题
+
+- 3.4.8 中列出的已知问题仍然存在
+
 ## 3.4.8
 
 修复 `useDerivedStateWithModel` 会取消 `useModel` 的请求，以及 `loading` 可能一直不结束的问题，公开的 API 没有变化。
