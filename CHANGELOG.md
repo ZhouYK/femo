@@ -1,5 +1,34 @@
 # 更新日志
 
+## 3.5.1
+
+修复使用 `suspense.key` 首次加载后，`successful` 和 `error` 不正确的问题，公开的 API 没有变化。没有使用 `suspense.key` 的项目不受影响。
+
+升级前请检查使用了 `suspense.key` 的组件，以下代码的行为会变化：
+
+- 首次加载成功后，`successful` 从一直是 `false` 变为 `true`，根据它执行的 effect 和显示的内容会生效
+- 首次加载失败后，`error` 有值，`if (error) throw error` 这样的代码会进入错误边界
+
+### Suspense
+
+- 修复使用 `suspense.key` 首次加载后，`useModel` 返回的 `successful` 一直是 `false`，失败时也没有 `error` 的问题。现在和不使用 suspense 时一致，可以直接拿到失败的原因（[#175](https://github.com/ZhouYK/femo/pull/175)）：
+
+  ```jsx
+  const [user, , { error }] = useModel(null, () => getUser(id), [id], {
+    suspense: { key: `user-${id}` },
+  });
+  if (error) throw error;
+  ```
+
+- 开启 `persist` 后，依赖变化发出的请求失败时，使用同一个 key 的新组件也可以拿到 `error`（[#175](https://github.com/ZhouYK/femo/pull/175)）
+
+### 已知问题
+
+- 两个已经挂载的组件使用同一个 `suspense.key`，都开启了 `persist`，并且依赖同时变化时，在 React 18、19 中会不停地请求，和之前的版本一样。请给它们使用不同的 key，或者只在一个组件中加载，再把数据传给另一个组件
+- 两个组件使用不同的 key 加载同一个 model 时，请求被取代的组件 `successful` 仍然是 `false`
+- 对 `useModel` 返回的 model 使用 `useDerivedStateWithModel` 时，首次加载后的 `successful` 和 `error` 仍然可能被清掉
+- 3.5.0 中列出的其他已知问题仍然存在
+
 ## 3.5.0
 
 新增 `clearSuspenseError`，加载失败后点击重试时，可以确保重新请求。没有修改现有的行为，可以直接升级。
