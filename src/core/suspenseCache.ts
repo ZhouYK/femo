@@ -7,7 +7,7 @@ export type CustomerPromise<T = any> = {
   error?: any;
   expiring?: boolean;
   // 组件抛错且重试渲染之间没有其他组件挂起时，重试只需等待原来的短延时
-  failureExpiry?: { suspensionVersion: number; at?: number; remove: () => void; };
+  failureExpiry?: { suspensionVersion: number; };
   // 请求结束的时间，用于识别刚结束但还没有在重试渲染中被使用的请求
   settledAt?: number;
   // 首次渲染使用过这份数据的 model，以及使用后 model 的值

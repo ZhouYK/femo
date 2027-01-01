@@ -105,45 +105,6 @@ describe('错误边界中的请求失败和重试（#120）', () => {
 
   test('页面别处每 700 毫秒加载成功一次，不影响重试', () => checkRetries(2000, 3000, 1500, true));
 
-  test.each([0, 130])('抛错前耗时 %i 毫秒，显示错误后重试时清理定时器还没有执行', async (renderTime) => {
-    const now = jest.spyOn(Date, 'now');
-    let requests = 0;
-    const Card = () => {
-      const [data] = useModel<string | null>(null, () => {
-        requests += 1;
-        if (requests > 1) return Promise.resolve('成功');
-        return new Promise((_, reject) => { setTimeout(() => reject(new Error('失败')), 300); });
-      }, [], { suspense: { key: `retry-before-timer-${renderTime}` } });
-      if (!data) {
-        // React 在一次失败后可能再次调用组件，仍要读到同一份失败结果。
-        if (renderTime) now.mockReturnValue(Date.now() + renderTime);
-        throw new Error('没有数据');
-      }
-      return <>{data}</>;
-    };
-    const { container, unmount } = render(
-      <Boundary name="before-timer"><React.Suspense fallback="加载中"><Card /></React.Suspense></Boundary>,
-    );
-    try {
-      // 先让请求失败，再处理 React 的调度任务。总共只推进 50 毫秒，
-      // 即使调度延迟，100 毫秒的缓存清理定时器也不会先执行。
-      await advance(300);
-      for (let i = 0; i < 50 && !container.querySelector('button'); i += 1) {
-        // eslint-disable-next-line no-await-in-loop
-        await advance(1);
-      }
-      expect(container.querySelector('button')).not.toBeNull();
-      expect(requests).toBe(1);
-      // 模拟主线程忙，点击排在定时器之前。
-      now.mockReturnValue(Date.now() + 350);
-      act(() => { container.querySelector('button')?.click(); });
-      expect(requests).toBe(2);
-    } finally {
-      now.mockRestore();
-      unmount();
-    }
-  });
-
   test.each([
     [800, 2300, 0],
     [1000, 1500, 0],

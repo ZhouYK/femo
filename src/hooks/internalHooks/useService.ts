@@ -115,16 +115,15 @@ const expireSuspenseCache = ({ promises, deps }: SuspenseCache, key: string, fir
   };
   // 先按独立抛错处理，重试渲染时如果发现还在互相等待，会清除此标记。
   if (firstLoad && promise.success === false) {
-    promise.failureExpiry = { remove: removeEarly, suspensionVersion };
+    promise.failureExpiry = { suspensionVersion };
   }
   const start = () => {
     // 失败的结果只保留到 React 重试完，之后重新渲染（比如在错误边界中重试）需要重新请求
     if (promise.success === false) {
-      // 在本次渲染结束后开始计时，组件抛错前的耗时不能算在 React 重试的时间内。
+      // 只由定时器清理。重试渲染本身可能很慢，按时间戳在渲染中清理会导致兄弟组件反复请求。
       const { failureDelay } = suspenseExpireConfig;
       const delay = failureDelay * (4 ** removals);
       if (promise.failureExpiry) {
-        promise.failureExpiry.at = Date.now() + failureDelay;
         delayRun(() => {
           // React 也可能让出主线程后才重试，此时才发现还在互相等待。
           if (!promise.failureExpiry && removals) delayRun(removeEarly, delay - failureDelay);
@@ -201,21 +200,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
   const canUseCache = susPersist || !mountedRef.current;
   const isFirstLoad = suspenseCache.retain && !mountedRef.current;
 
-  let promise = susKey && canUseCache ? cache.get(susKey) : undefined;
-  // 主线程忙时，点击重试可能排在清理定时器之前。
-  const expiry = promise?.failureExpiry;
-  if (expiry?.at !== undefined) {
-    const { at } = expiry;
-    if (Date.now() >= at) {
-      expiry.remove();
-      promise = undefined;
-    } else {
-      // React 可能在让出主线程后再次同步调用组件多次。只在这一轮开始时
-      // 检查一次，不能因为组件本身渲染很慢就中途换成新的请求。
-      expiry.at = undefined;
-      Promise.resolve().then(() => { expiry.at = at; });
-    }
-  }
+  const promise = susKey && canUseCache ? cache.get(susKey) : undefined;
   if (susKey && promise) {
     const dps = cacheDeps.get(susKey);
     depsIsDifferent = depsDifferent(dps, deps);
