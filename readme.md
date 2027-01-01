@@ -111,6 +111,7 @@ unsubscribe();
 - <a href="#subscribe">subscribe</a>
 - <a href="#genRaceQueue">genRaceQueue</a>
 - <a href="#genRegister">genRegister</a>
+- <a href="#clearSuspenseError">clearSuspenseError</a>
 
 
 ### <span id="glue">glue</span>
@@ -273,6 +274,21 @@ const familyModel_1 = usePick('family');
 ```
 
 
+
+### <span id="clearSuspenseError">clearSuspenseError</span>
+
+清除 suspense.key 失败的结果。在错误边界中重试之前调用，重新渲染时会马上重新请求：
+
+```js
+import { clearSuspenseError } from 'femo';
+
+clearSuspenseError('user-1');
+```
+
+- 参数和 suspense.key 相同。错误边界中有多个 key 时，需要逐个调用
+- 只清除失败的结果。正在进行的请求不会重复发起，成功的数据也不会清除
+- 只负责清除，不会让组件重新渲染。需要在调用之后，再让错误边界恢复
+- 在点击等事件中调用，不要在渲染时或者定时器中调用：同一个 Suspense 中的组件互相等待时，反复清除会不停地重新请求
 
 ### 节点方法
 
@@ -871,9 +887,11 @@ const getUser = async () => {
 
 首次请求失败后，如果调用 `useModel` 的组件自身因为没有数据而抛错，失败结果通常只保留约 100 毫秒，让 React 完成重试渲染（[#120](https://github.com/ZhouYK/femo/issues/120)）。如果多个组件在同一个 `Suspense` 中互相等待，失败结果可能会保留更久，避免一直重新请求。
 
-如果是子组件抛错、React 同时重试多个独立组件，或者主线程繁忙导致点击先于清理定时器执行，重试时仍可能读到上次的失败结果。需要每次点击都立即重新请求时，可以在<strong>重试时更换 key</strong>：
+如果是子组件抛错、React 同时重试多个独立组件，或者主线程繁忙导致点击先于清理定时器执行，重试时仍可能读到上次的失败结果。需要每次点击都立即重新请求时，在重试前调用 <a href="#clearSuspenseError">clearSuspenseError</a>：
 
 ```jsx
+import { clearSuspenseError, useModel } from 'femo';
+
 class Boundary extends React.Component {
   state = { failed: false };
 
@@ -891,24 +909,22 @@ class Boundary extends React.Component {
   }
 }
 
-const User = ({ id, attempt }) => {
-  const [user] = useModel(null, () => getUser(id), [id], { suspense: { key: `user-${id}-${attempt}` } });
+const User = ({ id }) => {
+  const [user] = useModel(null, () => getUser(id), [id], { suspense: { key: `user-${id}` } });
   if (!user) throw new Error('加载失败');
   return <div>{user.name}</div>;
 };
 
-// 重试次数放在错误边界外面，放在里面时，组件报错后会丢失
-const UserCard = ({ id }) => {
-  const [attempt, setAttempt] = useState(0);
-  return (
-    <Boundary onRetry={() => setAttempt((n) => n + 1)}>
-      <Suspense fallback="加载中">
-        <User id={id} attempt={attempt} />
-      </Suspense>
-    </Boundary>
-  );
-};
+const UserCard = ({ id }) => (
+  <Boundary onRetry={() => clearSuspenseError(`user-${id}`)}>
+    <Suspense fallback="加载中">
+      <User id={id} />
+    </Suspense>
+  </Boundary>
+);
 ```
+
+使用的版本还没有 clearSuspenseError 时，可以把重试次数拼进 key，比如 `user-${id}-${attempt}`，每次重试时加一。重试次数要放在错误边界外面，放在里面时，组件报错后会丢失。
 
 在服务端渲染时使用，需要添加 <a href="#SuspenseProvider">SuspenseProvider</a>。
 
