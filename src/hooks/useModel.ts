@@ -122,7 +122,7 @@ const useModel = <S = any, D = any>(initState: FemoModel<S> | S | (() => S), ser
   }
 
 
-  const [clonedModel, status] = useCloneModel(model, subscribeCallback, finalOptions);
+  const [clonedModel, statusHolder] = useCloneModel(model, subscribeCallback, finalOptions);
 
   const { runtimeUpdateOrigin, runtimeUpdateOriginId } = runtimeVar;
   runtimeVar.runtimeUpdateOrigin = {
@@ -133,7 +133,7 @@ const useModel = <S = any, D = any>(initState: FemoModel<S> | S | (() => S), ser
   runtimeVar.runtimeUpdateOriginId = idState.id;
   let localService: LocalService<S, D>;
   try {
-    [localService] = useService<S, D>(model, clonedModel, service, deps, finalOptions);
+    [localService] = useService<S, D>(model, clonedModel, statusHolder, service, deps, finalOptions);
   } finally {
     runtimeVar.runtimeUpdateOrigin = runtimeUpdateOrigin;
     runtimeVar.runtimeUpdateOriginId = runtimeUpdateOriginId;
@@ -170,7 +170,8 @@ const useModel = <S = any, D = any>(initState: FemoModel<S> | S | (() => S), ser
   });
 
   return [model(), clonedModel, {
-    ...status,
+    // 在 useService 之后读取：首次加载的结果来自缓存时，会恢复状态
+    ...statusHolder.current,
     service: localService,
   }];
 };
