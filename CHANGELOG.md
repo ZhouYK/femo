@@ -24,7 +24,10 @@
 
 ### 已知问题
 
-- 两个已经挂载的组件使用同一个 `suspense.key`，都开启了 `persist`，并且依赖同时变化时，在 React 18、19 中会不停地请求，和之前的版本一样。请给它们使用不同的 key，或者只在一个组件中加载，再把数据传给另一个组件
+- 开启 `persist` 后，以下情况会不停地请求（[#177](https://github.com/ZhouYK/femo/issues/177)）。规避办法见 [README](https://github.com/ZhouYK/femo#persist)：
+  - 在 React 18、19 中，多个组件使用同一个 `suspense.key`，依赖同时变化，或者其中一个已经挂载后再新增一个
+  - 在 React 18 中，key 没有包含依赖，并且用到 `startTransition` 时快速切换依赖，只有一个组件时也会这样
+- 开启 `persist` 后，快速切换依赖，页面可能会一直显示另一个依赖的数据。比如从 a 切换到 b，b 还没有返回就切换回 a，页面会一直显示 b 的数据（[#178](https://github.com/ZhouYK/femo/issues/178)）。规避办法见 [README](https://github.com/ZhouYK/femo#persist)
 - 两个组件使用不同的 key 加载同一个 model 时，请求被取代的组件 `successful` 仍然是 `false`
 - 对 `useModel` 返回的 model 使用 `useDerivedStateWithModel` 时，首次加载后的 `successful` 和 `error` 仍然可能被清掉
 - 3.5.0 中列出的其他已知问题仍然存在
