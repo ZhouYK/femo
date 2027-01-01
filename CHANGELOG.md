@@ -11,10 +11,10 @@
 
 ### 已知问题
 
-- 以下情况中，点击重试仍然可能不会重新请求，可以再点一次，或者在重试时更换 `suspense.key`，写法见 [README](https://github.com/ZhouYK/femo#options)（[#120](https://github.com/ZhouYK/femo/issues/120)）：
+- 以下情况中，点击重试仍然可能不会重新请求，并且可能持续几秒（测试中最长约 6 秒）。可以过几秒再点，需要每次都重新请求时，请在重试时更换 `suspense.key`，写法见 [README](https://github.com/ZhouYK/femo#options)（[#120](https://github.com/ZhouYK/femo/issues/120)）：
   - 由子组件因为没有数据而抛错，和之前的版本一样
-  - React 同时重试多个独立的组件，主要出现在 React 19 中
-  - 主线程繁忙，点击先于清理失败结果的定时器执行
+  - React 同时重试多个独立的组件，主要出现在 React 19 中。只有两个错误边界时也可能遇到，和点击的时机有关
+  - 主线程繁忙，点击先于清理失败结果的定时器执行，这时再点一次就可以
 - 3.4.9 中列出的已知问题仍然存在
 
 ## 3.4.9
