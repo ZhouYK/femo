@@ -10,7 +10,7 @@ import { getLatestRace, markAutoLoad, unmarkAutoLoad } from '../../core/derivedW
 import { isRaceError } from '../../core/genRaceQueue';
 import { CustomerPromise, SuspenseCache, useSuspenseCache } from '../../core/suspenseCache';
 import { depsDifferent, isAsync, isModel } from '../../tools';
-import { runtimePromiseDeprecatedVarAssignment } from './useCloneModel';
+import { runtimePromiseDeprecatedVarAssignment, StatusHolder } from './useCloneModel';
 import useCommitEffect from './useCommitEffect';
 
 const getDifferentIndex = (source: any[] = [], target: any[] = []) => {
@@ -139,7 +139,7 @@ const expireSuspenseCache = ({ promises, deps }: SuspenseCache, key: string, fir
   promise.then(start, start);
 };
 
-const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, service?: Service<T, D>, deps?: any[], options?: ServiceOptions): [LocalService<T, D>] => {
+const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, statusHolder: StatusHolder, service?: Service<T, D>, deps?: any[], options?: ServiceOptions): [LocalService<T, D>] => {
   const { suspenseKey, suspense, control, autoLoad, } = options || {};
   const susKey = suspenseKey || suspense?.key;
   const suspenseCache = useSuspenseCache();
@@ -200,6 +200,11 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
   const canUseCache = susPersist || !mountedRef.current;
   const isFirstLoad = suspenseCache.retain && !mountedRef.current;
 
+  // 首次加载时组件会挂起，状态随着被丢弃的渲染丢失了，需要从缓存中恢复。组件自己的请求还在进行时，由它更新状态
+  const restoreStatus = (successful: boolean, error: any = null) => {
+    if (!isModel(control) && !statusHolder.current.loading) statusHolder.current = { loading: false, successful, error };
+  };
+
   const promise = susKey && canUseCache ? cache.get(susKey) : undefined;
   if (susKey && promise) {
     const dps = cacheDeps.get(susKey);
@@ -226,6 +231,8 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
             reloads = (promise.reloads ?? 0) + 1;
           }
         }
+        // 使用了缓存的数据，状态也要一致：组件之前可能加载失败过，缓存来自使用同一个 key 的其他组件
+        if (!usedByModel || (firstRenderFlagRef.current && !reloads)) restoreStatus(true);
         if (firstRenderFlagRef.current && !reloads) {
           firstRenderFlagRef.current = false;
         }
@@ -247,6 +254,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
         }
         if (firstRenderFlagRef.current) {
           firstRenderFlagRef.current = false;
+          if (!mountedRef.current) restoreStatus(false, isRaceError(promise.error) ? null : promise.error);
         }
       } else {
         suspend(promise, isFirstLoad);
@@ -325,6 +333,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, servic
                 tmpP.settledAt = Date.now();
               }).catch((err) => {
                 tmpP.success = false;
+                tmpP.error = err;
                 tmpP.settledAt = Date.now();
                 return Promise.reject(err);
               });

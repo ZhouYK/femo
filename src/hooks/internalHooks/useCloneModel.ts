@@ -5,7 +5,7 @@ import {
   FemoModel,
   LoadingStatus,
   ServiceControl,
-  ServiceOptions, ServiceStatus,
+  ServiceOptions,
 } from '../../../index';
 import {
   promiseDeprecated,
@@ -20,6 +20,9 @@ import { isAsync, isModel } from '../../tools';
 import { useRaceTracker, useRaceTrackerEffect } from './useRaceTracker';
 import useReattach from './useReattach';
 import useServerRelease from './useServerRelease';
+
+// 最新的异步状态。渲染时可以直接修改，不会触发更新
+export type StatusHolder = { current: LoadingStatus };
 
 /**
  * 需要区分promise竞争是由谁引起的，由origin model还是cloned model
@@ -43,7 +46,7 @@ export const runtimePromiseDeprecatedVarAssignment = <P>(callback: () => Promise
  * @param mutedCallback 用于减少一次组件rerender，因为异步获取状态变更时会去更新loading，所以当loading变更时静默掉订阅的回调。clonedModel中所有异步更新都应该加上这个
  * @param options
  */
-const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, options?: ServiceOptions<T>): [FemoModel<T>, Omit<ServiceStatus<T>, 'service'>] => {
+const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, options?: ServiceOptions<T>): [FemoModel<T>, StatusHolder] => {
   const { control } = options || {};
   const release = useServerRelease();
   const detachedRef = useRef(false);
@@ -62,7 +65,7 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
 
   // 渲染时也会更新状态。渲染可能被重复执行（StrictMode）或者放弃（transition 中挂起），通过 useState 更新会丢失，
   // 而依赖、请求等记录在 ref 中，不会再次更新，loading 就一直不会结束。所以状态也记录下来，渲染时读取最新的
-  const [statusHolder] = useState<{ current: LoadingStatus }>(() => {
+  const [statusHolder] = useState<StatusHolder>(() => {
     if (isModel(control)) {
       underControl.current = true;
       const r = (control as FemoModel<ServiceControl>)();
@@ -257,9 +260,7 @@ const useCloneModel = <T = never>(model: FemoModel<T>, mutedCallback: Callback, 
 
   useRaceTrackerEffect(tracker, syncUpdateStatus);
 
-  return [cacheClonedModelRef.current, {
-    ...statusHolder.current,
-  }];
+  return [cacheClonedModelRef.current, statusHolder];
 }
 
 export default useCloneModel;
