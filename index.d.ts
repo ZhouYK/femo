@@ -217,6 +217,14 @@ export function glue<S, D = any, R = any>(fn: HandleFunc<S, D, R>) : FemoModel<S
 export function glue<S, D = any>(initialState: S) : FemoModel<S>;
 export function glue<S , D = any, R = any>(fn:  HandleFunc<S, D, R>, initialState: S) : FemoModel<S>;
 
+export interface Store<S extends object> {
+  readonly models: { readonly [K in keyof S]: FemoModel<S[K]> };
+  serialize(): string;
+}
+
+/** 每个请求调用一次，初始值和快照只支持 JSON 数据。 */
+export function createStore<S extends object>(initialState: S): Store<S>;
+
 export function subscribe(deps: FemoModel<any>[], callback: (...args: any[]) => void, callWhenSub?: boolean): UnsubCallback;
 export function unsubscribe(targetDeps?: FemoModel<any>[], callback?: Callback | Callback[]): void;
 

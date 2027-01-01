@@ -58,7 +58,7 @@ const Student = (props) => {
 export default Student;
 ```
 
-> 定义在组件外的 model 是全局共享的。在服务端渲染中，它会被所有用户的请求共享，用户自己的数据请使用方式二，详见<a href="#ssr">服务端渲染</a>。
+> 模块级 model 会被所有服务端请求共享。用户自己的数据请使用方式二，或者使用<a href="#createStore">createStore</a> 为每个请求创建 model。
 
 方式二：直接在组件中声明定义并使用
 
@@ -108,6 +108,7 @@ unsubscribe();
 ### 核心函数
 
 - <a href="#glue">glue</a>
+- <a href="#createStore">createStore</a>
 - <a href="#subscribe">subscribe</a>
 - <a href="#genRaceQueue">genRaceQueue</a>
 - <a href="#genRegister">genRegister</a>
@@ -1028,13 +1029,13 @@ const [state] = useModel(initState, service, deps, {
 
 hook 会在渲染时订阅 model，服务端渲染没有卸载，所以没有挂载的订阅会在约 10 秒后自动解除，不会一直残留（3.3.3 及更早的版本每次渲染都会残留，造成内存泄漏）。如果请求超过 10 秒才完成，对应的 onChange、onUpdate 不会执行。
 
-#### 用户的数据不要放在组件外的 model 中
+#### 用户的数据不要放在模块级 model 中
 
-定义在组件外的 model 是全局共享的，在服务端会被所有用户的请求共享。只用它存放所有用户都一样的数据，用户自己的数据需要在组件中生成 model：
+模块级 model 会被所有服务端请求共享，只适合存放每个用户都一样的数据。用户自己的 model 可以在组件中创建，也可以按请求创建后传入组件。
 
 ```jsx
 // ❌ 所有用户共用一个 model，可能会显示其他用户的数据
-const userModel = glue({}, { updatePolicy: 'merge' });
+const userModel = glue({});
 const User = () => {
   const [user] = useModel(userModel, getUser);
 };
@@ -1045,12 +1046,58 @@ const User = () => {
 };
 ```
 
-service 中也不要对组件外的 model 使用 race：不同用户的请求会互相竞争，被竞争掉的请求没有数据。使用 suspense.key 时会报错，由浏览器重新加载。
+service 中也要避免对请求间共享的 model 使用 race，否则不同用户的请求会互相竞争。
+
+#### <span id="createStore">按请求创建 store 并水合</span>
+
+`createStore(initialState)` 把初始数据对象中的每个键转为一个独立的 model。每个请求调用一次，初始数据会深拷贝。通过 props 或应用自己的 Context 把 `store` 传给需要共享这些 model 的组件。
+
+```jsx
+// App.jsx（服务端和客户端共用）
+import { useModel } from 'femo';
+
+export function App({ store }) {
+  const [user] = useModel(store.models.user);
+  return <p>{user.name}</p>;
+}
+```
+
+```jsx
+// 服务端在请求处理函数内预加载数据
+import { createStore } from 'femo';
+import { renderToString } from 'react-dom/server';
+import { App } from './App';
+
+async function renderRequest(request) {
+  const { name } = await getUser(request);
+  const store = createStore({ user: { name } });
+  const html = renderToString(<App store={store} />);
+  return { html, snapshot: store.serialize() };
+}
+```
+
+用框架的数据机制把 `snapshot` 传给浏览器。它是 JSON 文本，包含各 model 的当前数据。只放可返回给当前用户的字段，交给框架处理 HTML 转义。
+
+```jsx
+// React 18+ 的客户端入口
+import { createStore } from 'femo';
+import { hydrateRoot } from 'react-dom/client';
+import { App } from './App';
+
+function hydrate(container, snapshot) {
+  const store = createStore(JSON.parse(snapshot));
+  hydrateRoot(container, <App store={store} />);
+}
+```
+
+若组件仍需要 service 以便手动刷新，可用 `useModel(model, service, deps, { autoLoad: false })` 读取预加载数据。快照应在相关数据加载完成后读取。
+
+初始值与快照支持普通对象、稠密数组、字符串、布尔值、`null` 和有限数值。遇到 `undefined`、`NaN`、`Infinity`、`-0`、函数、`BigInt`、循环引用、带访问器或 Symbol 键的对象、`Date` 等实例时，会抛出 `TypeError`。
 
 #### 其他
 
 - 使用 suspense.key（包括已废弃的 suspenseKey）时，需要添加 <a href="#SuspenseProvider">SuspenseProvider</a>，否则会报错（3.3.4 及更早的版本中，不同的请求可能会串用数据）
-- 服务端的数据不会传给浏览器，水合时会重新请求
+- 数据快照由应用显式传给浏览器。使用 `useModel` 的自动加载时，客户端会重新请求
 - genRegister 返回的 useRegister 会在渲染时注册 model，服务端不会自动注销
 
 ### <span id="deprecated">废弃的 API</span>

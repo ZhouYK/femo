@@ -1,7 +1,7 @@
 // 模拟用户的项目，由 scripts/checkTypes.cjs 检查。不要使用 JSX：这里没有配置 jsx
 import { FC } from 'react';
 import {
-  ErrorFlag, FemoModel, genRaceQueue, genRegister, glue, Inject, InjectProps, LoadingStatus, LocalServiceHasStatus,
+  createStore, ErrorFlag, FemoModel, genRaceQueue, genRegister, glue, Inject, InjectProps, LoadingStatus, LocalServiceHasStatus,
   RacePromise, runtimeVar, SuspenseProvider, useBatchDerivedModel, useDerivedModel, useLocalService, useModel,
 } from 'femo';
 
@@ -12,6 +12,14 @@ export const userModel: FemoModel<User> = glue<User>({ id: 0, name: '' });
 export const user: User = userModel();
 export const asyncUser: Promise<User> = userModel(getUser(1));
 export const raceUser: Promise<User> = userModel.race(getUser(1));
+
+const store = createStore({ user, count: 0 });
+export const scopedUser: FemoModel<User> = store.models.user;
+export const snapshot: string = store.serialize();
+// @ts-expect-error
+export const wrongCount: string = store.models.count();
+// @ts-expect-error
+store.models.unknown();
 
 export const useUser = (id: number) => {
   const [state, model, { loading, service }] = useModel(userModel, () => getUser(id), [id], { suspense: { key: `user-${id}` } });

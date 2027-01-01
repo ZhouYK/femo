@@ -5,7 +5,7 @@ import * as React from 'react';
 import * as ReactDOMServer from 'react-dom/server';
 import { Writable } from 'stream';
 import {
-  FemoModel, glue, useBatchDerivedModel, useDerivedModel, useDerivedState, useDerivedStateWithModel, useModel, useSubscribe, SuspenseProvider,
+  createStore, FemoModel, glue, useBatchDerivedModel, useDerivedModel, useDerivedState, useDerivedStateWithModel, useModel, useSubscribe, SuspenseProvider,
 } from '../../src';
 import { pendingSet, serverReleaseConfig } from '../../src/core/serverRelease';
 import { callbackToModelsMap, modelToCallbacksMap } from '../../src/core/unsubscribe';
@@ -38,6 +38,30 @@ afterEach(async () => {
 });
 
 describe('SSR', () => {
+  test('interleaved requests render and serialize their own store', async () => {
+    const initial = { user: { name: '' }, count: 0 };
+    const request = async (count: number, name: Promise<string>) => {
+      const store = createStore(initial);
+      store.models.count(count);
+      await store.models.user.race(name.then((value) => ({ name: value })));
+      const App = () => {
+        const [user] = useModel(store.models.user);
+        const [id] = useModel(store.models.count);
+        return <p>{user.name + id}</p>;
+      };
+      return { html: renderToString(<App />), data: JSON.parse(store.serialize()) };
+    };
+    let finishFirst!: (name: string) => void;
+    const first = request(1, new Promise((resolve) => { finishFirst = resolve; }));
+    const second = await request(2, Promise.resolve('B'));
+    finishFirst('A');
+    const result = await first;
+    expect(result.html).toContain('>A1</p>');
+    expect(result.data).toEqual({ user: { name: 'A' }, count: 1 });
+    expect(second.html).toContain('>B2</p>');
+    expect(second.data).toEqual({ user: { name: 'B' }, count: 2 });
+  });
+
   test('render the current state', () => {
     const model = glue('hello');
     const App = () => <p>{useModel(model)[0]}</p>;
