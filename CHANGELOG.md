@@ -1,5 +1,27 @@
 # 更新日志
 
+## 3.5.0
+
+新增 `clearSuspenseError`，加载失败后点击重试时，可以确保重新请求。没有修改现有的行为，可以直接升级。
+
+### Suspense
+
+- 新增 `clearSuspenseError(key)`，清除这个 `suspense.key` 失败的结果，在错误边界中重试之前调用，重新渲染时会马上重新请求（[#173](https://github.com/ZhouYK/femo/pull/173)）：
+
+  ```jsx
+  <Boundary onRetry={() => clearSuspenseError(`user-${id}`)}>
+    <Suspense fallback="加载中"><User id={id} /></Suspense>
+  </Boundary>
+  ```
+
+  正在进行的请求和成功的数据不受影响。错误边界中有多个 key 时，需要逐个调用，详见 [README](https://github.com/ZhouYK/femo#clearSuspenseError)
+
+### 已知问题
+
+- 不调用 `clearSuspenseError`，也不在重试时更换 key 时，点击重试仍然可能不会重新请求，和 3.4.10 一样（[#120](https://github.com/ZhouYK/femo/issues/120)）
+- 使用 `suspense.key` 首次加载后，`useModel` 返回的 `successful` 一直是 `false`，失败时也没有 `error`，和之前的版本一样（[#172](https://github.com/ZhouYK/femo/issues/172)）
+- 3.4.9 中列出的已知问题仍然存在
+
 ## 3.4.10
 
 减少加载失败后点击重试却没有重新请求的情况，公开的 API 没有变化，可以直接升级。没有使用 `suspense.key` 的项目不受影响。
