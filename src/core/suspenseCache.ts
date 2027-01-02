@@ -6,6 +6,8 @@ export type CustomerPromise<T = any> = {
   data?: T;
   error?: any;
   expiring?: boolean;
+  // 组件抛错且重试渲染之间没有其他组件挂起时，重试只需等待原来的短延时
+  failureExpiry?: { suspensionVersion: number; };
   // 请求结束的时间，用于识别刚结束但还没有在重试渲染中被使用的请求
   settledAt?: number;
   // 首次渲染使用过这份数据的 model，以及使用后 model 的值
@@ -27,6 +29,17 @@ const createCache = (type: SuspenseCache['type']): SuspenseCache => ({ type, ret
 const sharedCache = createCache('shared');
 const missingCache = createCache('missing');
 const sharedCacheInServer: SuspenseCache = { ...sharedCache, retain: false };
+
+/**
+ * 在错误边界中重试之前调用，清除这个 key 失败的结果，重新渲染时会重新请求。
+ * 正在进行的请求和成功的结果不受影响。不调用时，失败的结果由定时器清除
+ */
+export const clearSuspenseError = (key: string) => {
+  const { promises, deps } = sharedCache;
+  if (promises.get(key)?.success !== false) return;
+  promises.delete(key);
+  deps.delete(key);
+};
 
 // React Server Components 中没有 createContext，但是可以引入 femo 读取 model，所以不能在加载时报错
 const SuspenseCacheContext = React.createContext ? React.createContext<SuspenseCache | null>(null) : null;

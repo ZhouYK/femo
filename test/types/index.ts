@@ -1,7 +1,7 @@
 // 模拟用户的项目，由 scripts/checkTypes.cjs 检查。不要使用 JSX：这里没有配置 jsx
 import { FC } from 'react';
 import {
-  ErrorFlag, FemoModel, genRaceQueue, genRegister, glue, Inject, InjectProps, LoadingStatus, LocalServiceHasStatus,
+  clearSuspenseError, ErrorFlag, FemoModel, genRaceQueue, genRegister, glue, Inject, InjectProps, LoadingStatus, LocalServiceHasStatus,
   RacePromise, SuspenseProvider, useBatchDerivedModel, useDerivedModel, useLocalService, useModel,
 } from 'femo';
 
@@ -41,6 +41,7 @@ genRaceQueue().push(promise, flag);
 const List: FC<InjectProps & { title: string }> = ({ suspenseKeys }) => { suspenseKeys.map((key) => key.length); return null; };
 export const InjectedList: FC<{ title: string }> = Inject(List)(1);
 export const Provider: typeof SuspenseProvider = SuspenseProvider;
+export const clearUserError = (id: number): void => clearSuspenseError(`user-${id}`);
 
 // 类型不能变成 any，否则下面的错误用法不会报错
 // @ts-expect-error

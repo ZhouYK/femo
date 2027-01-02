@@ -512,6 +512,51 @@ describe('多个请求都失败', () => {
     }, 40000);
   });
 
+  testConcurrent('同一 Suspense 中两个错误边界重试渲染很慢时，也能停止请求（#120）', async () => {
+    const error = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const requests = [0, 0];
+    const buffer = new Int32Array(new SharedArrayBuffer(4));
+    class Boundary extends React.Component<{ children: React.ReactNode }, { failed: boolean }> {
+      state = { failed: false };
+
+      static getDerivedStateFromError() { return { failed: true }; }
+
+      render() { return this.state.failed ? '重试' : this.props.children; }
+    }
+    const Card = ({ index, time }: { index: number; time: number }) => {
+      const [data] = useModel<string | null>(null, () => {
+        requests[index] += 1;
+        return wait(time).then(() => { throw new Error('失败'); });
+      }, [], { suspense: { key: `slow-retry-${index}` } });
+      if (!data) {
+        // 模拟同步渲染耗时。主线程被占用，清理定时器只能等渲染让出主线程后执行。
+        Atomics.wait(buffer, 0, 0, 1100);
+        throw new Error('没有数据');
+      }
+      return <>{data}</>;
+    };
+    const { container, unmount } = render(
+      <React.Suspense fallback="加载中">
+        <Boundary><Card index={0} time={800} /></Boundary>
+        <Boundary><Card index={1} time={2300} /></Boundary>
+      </React.Suspense>,
+    );
+    try {
+      const deadline = Date.now() + 30000;
+      while (container.textContent !== '重试重试' && Date.now() < deadline) {
+        // eslint-disable-next-line no-await-in-loop
+        await wait(50);
+      }
+      expect(container.textContent).toBe('重试重试');
+      const settled = [...requests];
+      await wait(2500);
+      expect(requests).toEqual(settled);
+    } finally {
+      unmount();
+      error.mockRestore();
+    }
+  }, 40000);
+
   testConcurrent('其他请求很慢时，在错误边界中连续重试，每次都会重新请求', async () => {
     const { Item, useLoad, settle, counts } = setup('组件内的 model');
     const error = jest.spyOn(console, 'error').mockImplementation(() => undefined);

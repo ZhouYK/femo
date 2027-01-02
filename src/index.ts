@@ -14,7 +14,7 @@ export { default as useException } from './hooks/rareHooks/useException';
 export { default as useLocalService } from './hooks/useLocalService';
 export { default as useUpdateEffect } from './hooks/useUpdateEffect';
 export { default as Inject } from './hoc/Inject';
-export { default as SuspenseProvider } from './core/suspenseCache';
+export { default as SuspenseProvider, clearSuspenseError } from './core/suspenseCache';
 
 export { GlueConflictPolicy } from './core/constants';
 
