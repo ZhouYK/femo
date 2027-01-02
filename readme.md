@@ -896,21 +896,31 @@ const User = ({ id }) => {
 };
 ```
 
+- 每个组件都会自己发出请求，不会像使用相同 suspense.key 的组件那样，在首次加载时共用一个请求。多个组件需要同一份数据时，把数据保存在组件外的 model 中，只在一个组件中加载，其他组件用 useModel(model) 读取
+- 服务端渲染只会输出“加载中”，数据由浏览器重新请求。需要在服务端输出数据时，使用下面的写法，并添加 <a href="#SuspenseProvider">SuspenseProvider</a>
+
 如果参数变化时也要使用 suspense，可以用 React 的 key 重新挂载组件（代替 4.0 中移除的 `suspense.persist`）：
 
 ```jsx
 const User = ({ id }) => {
   const [user] = useModel(null, () => getUser(id), [id], { suspense: { key: `user-${id}` } });
+  // 请求失败时没有数据
+  if (!user) throw new Error('加载失败');
   return <div>{user.name}</div>;
 };
 
+// 错误边界 Boundary 的代码见下面的“请求失败时重试”
 const UserCard = ({ id }) => (
   <Suspense fallback="加载中">
-    <User key={id} id={id} />
+    <Boundary key={id} onRetry={() => clearSuspenseError(`user-${id}`)}>
+      <User id={id} />
+    </Boundary>
   </Suspense>
 );
 ```
 
+- 请求失败时，`user` 是初始值 null，不会保留上一个参数的数据。没有错误边界时，组件报错会让整个页面变成空白，所以需要添加，见<a href="#suspense-retry">请求失败时重试</a>
+- React 的 key 要写在错误边界上，它和里面的组件会一起重新挂载。只写在 User 上时，失败后切换到其他参数，仍然会停在“重试”
 - 每次切换都会重新请求，并且显示离它最近的 Suspense 的 fallback，所以要在外面就近添加 Suspense。在 React 18、19 中，把切换放到 startTransition 中，可以在加载时保留旧的内容
 - 组件内部的状态会重置，需要保留的状态放到外层组件中
 - 数据保存在组件外的 model 时，<strong>不同的参数不要使用同一个 model</strong>，否则快速切换参数后，可能会一直显示另一个参数的数据。需要每个参数使用一个 model：
@@ -941,6 +951,10 @@ const getUser = async () => {
   return res.json();
 };
 ```
+
+<span id="suspense-retry"></span>
+
+**请求失败时重试**
 
 首次请求失败后，如果调用 `useModel` 的组件自身因为没有数据而抛错，失败结果通常只保留约 100 毫秒，让 React 完成重试渲染（[#120](https://github.com/ZhouYK/femo/issues/120)）。如果多个组件在同一个 `Suspense` 中互相等待，失败结果可能会保留更久，避免一直重新请求。
 
@@ -973,13 +987,15 @@ const User = ({ id }) => {
 };
 
 const UserCard = ({ id }) => (
-  <Boundary onRetry={() => clearSuspenseError(`user-${id}`)}>
-    <Suspense fallback="加载中">
+  <Suspense fallback="加载中">
+    <Boundary key={id} onRetry={() => clearSuspenseError(`user-${id}`)}>
       <User id={id} />
-    </Suspense>
-  </Boundary>
+    </Boundary>
+  </Suspense>
 );
 ```
+
+错误边界放在 Suspense 里面，并且用 React 的 key 重置，这样切换到其他参数时会重新加载。
 
 使用的版本还没有 clearSuspenseError 时，可以把重试次数拼进 key，比如 `user-${id}-${attempt}`，每次重试时加一。重试次数要放在错误边界外面，放在里面时，组件报错后会丢失。
 
