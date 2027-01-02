@@ -221,7 +221,7 @@ describe('request superseded by another component', () => {
     expect(last('A')).toEqual(['"sync"']);
   });
 
-  test('requests are not superseded with merge policy', async () => {
+  test('merge policy', async () => {
     const { Item, load, last, model } = setup(glue<any>({}));
     model.config({ updatePolicy: GlueConflictPolicy.merge });
     render(<><Item id="A" /><Item id="B" /></>);
@@ -229,10 +229,10 @@ describe('request superseded by another component', () => {
     const b = load('B');
     a.resolve({ a: 1 });
     await flush();
-    expect(last('A', 'B')).toEqual(['{"a":1}|successful', '{"a":1}|loading']);
+    expect(last('A', 'B')).toEqual(['{}|loading', '{}|loading']);
     b.resolve({ b: 1 });
     await flush();
-    expect(last('A', 'B')).toEqual(Array(2).fill('{"a":1,"b":1}|successful'));
+    expect(last('A', 'B')).toEqual(Array(2).fill('{"b":1}|successful'));
   });
 
   test('change merge policy to replace', async () => {
@@ -288,6 +288,46 @@ describe('request superseded by another component', () => {
     b.resolve('b');
     await flush();
     rerender(element('visible'));
+    await flush();
+    expect(last('A', 'B')).toEqual(['"b"|successful', '"b"|successful']);
+  });
+
+  // 旧的请求结束时，正在进行的请求可能已经又被取代
+  test('three components, an earlier request completes first', async () => {
+    const { Item, load, last } = setup();
+    render(<><Item id="A" /><Item id="B" /><Item id="C" /></>);
+    const a = load('A');
+    const b = load('B');
+    a.resolve('a');
+    await flush();
+    const c = load('C');
+    await flush();
+    b.resolve('b');
+    await flush();
+    expect(last('A', 'B', 'C')).toEqual(['0|loading', '0|loading', '0|loading']);
+    c.resolve('c');
+    await flush();
+    expect(last('A', 'B', 'C')).toEqual(['"c"|successful', '"c"|successful', '"c"|successful']);
+  });
+
+  // 在其他 model 的 onChange 中请求。再次更新时，上一轮的请求先失效，再由新的请求取代
+  test('superseded by the next round of chained requests', async () => {
+    const { Item, load, last } = setup();
+    render(<><Item id="A" /><Item id="B" /></>);
+    const source = glue(0);
+    const requests: Record<string, ReturnType<typeof load>> = {};
+    let id = 'A';
+    source.onChange(() => { requests[id] = load(id); });
+    source.race(1);
+    await flush();
+    expect(last('A')).toEqual(['0|loading']);
+    id = 'B';
+    source.race(2);
+    await flush();
+    requests.A.resolve('a');
+    await flush();
+    expect(last('A', 'B')).toEqual(['0|loading', '0|loading']);
+    requests.B.resolve('b');
     await flush();
     expect(last('A', 'B')).toEqual(['"b"|successful', '"b"|successful']);
   });

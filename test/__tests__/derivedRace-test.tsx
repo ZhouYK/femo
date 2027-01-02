@@ -313,10 +313,8 @@ describe.each<Policy>(['replace', 'merge'])('derived hook does not supersede req
     expect(other()).toEqual({ n: 1 });
     request.resolve({ n: 5 });
     await wait();
-    if (policy === 'replace') {
-      expect(await result).toBe('superseded');
-      expect(other()).toEqual({ n: 1 });
-    }
+    expect(await result).toBe('superseded');
+    expect(other()).toEqual({ n: 1 });
   });
 });
 

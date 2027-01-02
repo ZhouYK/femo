@@ -803,13 +803,13 @@ describe('model onChange/onUpdate race condition test', () => {
           })
         }, 3000);
       })
-    });
+    }).catch(() => undefined);
 
     monkey.race(async () => {
       return {
         age: 11,
       }
-    });
+    }).catch(() => undefined);
 
     monkey.race(async () => {
       return {
@@ -823,10 +823,11 @@ describe('model onChange/onUpdate race condition test', () => {
       }, 4000);
     });
 
+    // 只有最后一个 race 有效
     expect(monkey()).toMatchObject({
-      name: '月光',
+      name: '草露',
       height: 99,
-      age: 11,
+      age: 2,
     });
 
     monkey.race(async () => {
@@ -842,7 +843,7 @@ describe('model onChange/onUpdate race condition test', () => {
     expect(monkey()).toMatchObject({
       name: '月寒',
       height: 99,
-      age: 11,
+      age: 2,
     });
 
     // 非 race 异步更新，由于没有保证时序，这种更新会比较随机
@@ -862,7 +863,7 @@ describe('model onChange/onUpdate race condition test', () => {
 
     expect(monkey()).toMatchObject({
       name: '日暖',
-      age: 11,
+      age: 2,
       height: 99,
     });
   })

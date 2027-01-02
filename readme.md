@@ -459,7 +459,7 @@ someModel.race(fetchRemote()).catch((err) => {
 | useModel 自动执行的 service、返回的 service、useLocalService 返回的 localService | 是，内部使用的就是 race |
 | model(...)、model.silent(...) | 否。不会让之前未完成的 race 失效，自己也不会被 race 取代 |
 
-所以同一个节点如果需要竞争保护，所有更新都应该使用 race。
+所以同一个节点如果需要竞争保护，所有更新都应该使用 race。只有一种例外：使用 <a href="#config">merge</a> 策略时，在请求期间更新其他字段，需要使用 model(...)，否则会取代请求，丢失它返回的数据。
 
 多个组件通过 useModel 更新同一个节点时，先发起的更新会被后发起的取代。被取代的组件状态如下：
 
@@ -493,9 +493,7 @@ const List = ({ page }) => {
 
 取消后马上发出了新的请求，所以旧请求会被当作被取代处理：error 不会有值，loading 保持到新的请求结束。通过返回的 service 发起的请求也一样。组件外的 model.race 也可以这样写，把 AbortController 保存在变量中就行。
 
-下面两种情况不要取消：
-- 多个地方共用同一个请求，或者缓存了请求的 promise：取消后，其他地方也拿不到数据
-- 更新策略是 <a href="#config">merge</a>：之前的请求没有被取代，它的结果仍然需要，取消后会变成请求失败
+多个地方共用同一个请求，或者缓存了请求的 promise 时，不要取消：取消后，其他地方也拿不到数据。
 
 ### <span id="reset">reset</span>
 > 将节点数据恢复成初始值
@@ -516,7 +514,21 @@ someModel.config({
 })
 ```
 
-使用 merge 时，新数据会浅合并到当前数据（只对普通对象生效）；同时进行的多个 race 不会互相取消，结果会按照发出的顺序合并。
+策略只决定怎样更新数据：replace 用新数据替换当前数据；merge 把新数据浅合并到当前数据（只对普通对象生效，其他数据仍然是替换）。
+
+竞争规则和策略无关，race 都只保留最后一个，包括传入同步数据的 race。所以 merge 只能保留已经更新的数据，不能让多个 race 同时生效：
+
+```js
+someModel.race(fetchList()); // 被后面的 race 取代，返回的 { list } 不会合并
+someModel.race(fetchUser());
+```
+
+需要同时加载多份数据时：
+- 合成一个 race：`someModel.race(async () => { const [list, user] = await Promise.all([fetchList(), fetchUser()]); return { list, user }; })`。其中一个失败时全部没有数据，需要保留成功的，用 Promise.allSettled
+- 多个组件各自用 useModel 加载：拆成多个节点，需要合在一起时用 <a href="#useDerivedState">useDerivedState</a>
+- 不需要处理竞争：使用 someModel(fetchList())。先发出的如果后返回，会覆盖新的数据；直接调用时也不会改变组件的 loading
+
+开发模式下，被取代的请求返回了其他字段时，会在控制台提示，每个节点提示一次。
 
 
 ## 搭配React

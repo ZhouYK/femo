@@ -1,5 +1,5 @@
 import { GlueConflictPolicy } from '../../src/core/constants';
-import genRaceQueue from '../../src/core/genRaceQueue';
+import genRaceQueue, { isRaceError } from '../../src/core/genRaceQueue';
 import glue from '../../src/core/glue';
 
 const later = <T>(value: T, time: number) => new Promise<T>((resolve) => {
@@ -45,11 +45,12 @@ describe('race mixed with plain async update test', () => {
   test('merge policy', async () => {
     const model = glue<Record<string, number>>({ x: 0 });
     model.config({ updatePolicy: GlueConflictPolicy.merge });
-    const first = model.race(later({ x: 1 }, 60));
+    const first = model.race(later({ x: 1, z: 1 }, 60)).catch((e) => e);
     await model(later({ y: 1 }, 5));
     const second = model.race(later({ x: 2 }, 10));
 
-    await Promise.all([first, second]);
+    expect(await second).toEqual({ x: 2, y: 1 });
+    expect(isRaceError(await first)).toBe(true);
     expect(model()).toEqual({ x: 2, y: 1 });
   });
 });
