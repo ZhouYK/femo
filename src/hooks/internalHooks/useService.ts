@@ -216,6 +216,10 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, status
   // 只有首次渲染会使用缓存。挂载后不能再读取或者删除，它可能属于其他正在加载的组件
   const canUseCache = !mountedRef.current;
   const isFirstLoad = suspenseCache.retain && canUseCache;
+  const removeCache = () => {
+    cache.delete(susKey as string);
+    cacheDeps.delete(susKey as string);
+  };
 
   // 首次加载时组件会挂起，状态随着被丢弃的渲染丢失了，需要从缓存中恢复。组件自己的请求还在进行时，由它更新状态
   const restoreStatus = (successful: boolean, error: any = null) => {
@@ -244,7 +248,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, status
             promise.used = { model, state: model() };
             lastLoads.set(model, { key: susKey, state: model() });
           } else {
-            cache.delete(susKey);
+            removeCache();
             reloads = (promise.reloads ?? 0) + 1;
           }
         }
@@ -307,8 +311,11 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, status
             return Promise.reject(err);
           });
           p.reloads = reloads;
-          cache.set(susKey, p);
-          cacheDeps.set(susKey, deps);
+          // 挂载后才发出的首次请求（比如不再受 control 控制），重试时不会读取缓存，不能写入，否则会一直残留
+          if (canUseCache) {
+            cache.set(susKey, p);
+            cacheDeps.set(susKey, deps);
+          }
           suspend(p, isFirstLoad);
         }
         // 这里更新了loading，会跳过当次渲染
@@ -318,7 +325,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, status
         // 当发现这次请求不是异步更新时，为了避免首次数据出现重置的情况（重置是发生suspense组件的特性），需要将上一次的promise throw出去以保证首次渲染时有数据
         if (isFirstLoad && promise?.used) {
           // 上一次的数据已经在被丢弃的渲染中使用过了，现在需要使用新的数据
-          cache.delete(susKey as string);
+          removeCache();
           clonedModel.race(result);
         } else if (promise?.success) {
           clonedModel.silent(promise.data);
@@ -340,7 +347,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, status
         autoRace(result);
       } else {
         // 如果当次是非异步更新且上一次是suspense状态，不管上一个promise有没有更新成功，都将其竞争掉
-        if (depsIsDifferent) cache.delete(susKey as string);
+        if (depsIsDifferent) removeCache();
         // 现在 race 可作用于非异步数据
         clonedModel.race(result);
       }
@@ -355,7 +362,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, status
       usedPromiseRef.current = cache.get(susKey);
       expireSuspenseCache(suspenseCache, susKey, true);
     } else {
-      cache.delete(susKey);
+      removeCache();
     }
   }
 
@@ -371,14 +378,9 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, status
   useEffect(() => {
     mountedRef.current = true;
     earlyRemovals.delete(susKey as string);
-    if (usedPromiseRef.current && cache.get(susKey as string) === usedPromiseRef.current) {
-      cache.delete(susKey as string);
-    }
+    // 只删除自己使用过的缓存。卸载时也不能删除，它可能属于其他正在加载的组件
+    if (usedPromiseRef.current && cache.get(susKey as string) === usedPromiseRef.current) removeCache();
     usedPromiseRef.current = undefined;
-    return () => {
-      cache.delete(susKey as string);
-      cacheDeps.delete(susKey as string);
-    };
   }, []);
   return [localServiceHasStatus as LocalService<T>];
 }

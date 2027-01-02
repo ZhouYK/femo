@@ -105,12 +105,17 @@ test('copy data of an external model', () => {
 (reactMajor > 17 ? test : test.skip)('subscribe in useEffect of a suspended component', async () => {
   const model = glue(0);
   const callback = jest.fn();
+  let subscribed = false;
   const App = () => {
-    React.useEffect(() => subscribe([model], (value) => callback(value), false), []);
+    React.useEffect(() => {
+      subscribed = true;
+      return subscribe([model], (value) => callback(value), false);
+    }, []);
     return <>{useModel('', () => wait(5).then(() => 'data'), [], { suspense: { key: 'removedApi' } })[0]}</>;
   };
   const { container, unmount } = render(<React.Suspense fallback="fallback"><App /></React.Suspense>);
-  for (let i = 0; i < 100 && container.textContent !== 'data'; i += 1) {
+  // 内容显示后，effect 可能还没有执行
+  for (let i = 0; i < 100 && !subscribed; i += 1) {
     // eslint-disable-next-line no-await-in-loop
     await wait();
   }
