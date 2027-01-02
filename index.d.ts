@@ -260,6 +260,7 @@ export function useUpdateEffect(callback: () => any, deps: any): void;
  * 服务端渲染使用 suspense.key 时，需要放在 Suspense 外层，每个请求渲染一个。浏览器中不需要
  */
 export const SuspenseProvider: FC<{ children?: ReactNode; }>;
+export function clearSuspenseError(key: string): void;
 
 export function Inject<P extends InjectProps>(WrappedComponent: FC<P>): (count: number) => FC<Omit<P, 'suspenseKeys'>>;
 

@@ -111,6 +111,7 @@ unsubscribe();
 - <a href="#subscribe">subscribe</a>
 - <a href="#genRaceQueue">genRaceQueue</a>
 - <a href="#genRegister">genRegister</a>
+- <a href="#clearSuspenseError">clearSuspenseError</a>
 
 
 ### <span id="glue">glue</span>
@@ -273,6 +274,21 @@ const familyModel_1 = usePick('family');
 ```
 
 
+
+### <span id="clearSuspenseError">clearSuspenseError</span>
+
+清除 suspense.key 失败的结果。在错误边界中重试之前调用，重新渲染时会马上重新请求：
+
+```js
+import { clearSuspenseError } from 'femo';
+
+clearSuspenseError('user-1');
+```
+
+- 参数和 suspense.key 相同。错误边界中有多个 key 时，需要逐个调用
+- 只清除失败的结果。正在进行的请求不会重复发起，成功的数据也不会清除
+- 只负责清除，不会让组件重新渲染。需要在调用之后，再让错误边界恢复
+- 在点击等事件中调用，不要在渲染时或者定时器中调用：同一个 Suspense 中的组件互相等待时，反复清除会不停地重新请求
 
 ### 节点方法
 
@@ -851,7 +867,7 @@ const App = () => (
 ```typescript
 export interface SuspenseOptions {
   key: string; // 唯一。只能随请求参数变动，否则会有意外
-  persist?: boolean; // 默认false。false：只在第一次渲染时使用suspense能力；true：一直使用suspense能力
+  persist?: boolean; // 默认false。false：只在第一次渲染时使用suspense能力；true：一直使用suspense能力，目前有已知问题，见下方说明
 }
 ```
 
@@ -867,6 +883,30 @@ useModel(null, () => getUser(id), [id], { suspense: { key: `user-${id}` } });
 - 只放到依赖中：同一个页面上有多个 key 相同、依赖不同的组件时，会不停地发起请求
 - 只放到 key 中：参数变化后不会重新请求
 
+<span id="persist"></span>
+
+> ⚠️ persist 目前有两个已知问题，<strong>参数会快速切换，或者多个组件使用同一个 key 时，不要开启</strong>：
+>
+> - 快速切换参数后，页面可能会一直显示另一个参数的数据。比如从 a 切换到 b，b 还没有返回就切换回 a，页面会一直显示 b 的数据（[#178](https://github.com/ZhouYK/femo/issues/178)）
+> - 在 React 18、19 中，多个组件使用同一个 key，参数同时变化，或者其中一个已经挂载后再新增一个时，会不停地请求。在 React 18 中，key 没有包含参数并且用到 startTransition 时，只有一个组件也可能这样（[#177](https://github.com/ZhouYK/femo/issues/177)）
+
+如果参数变化时也要使用 suspense，可以不开启 persist，用 React 的 key 重新挂载组件：
+
+```jsx
+const User = ({ id }) => {
+  const [user] = useModel(null, () => getUser(id), [id], { suspense: { key: `user-${id}` } });
+  return <div>{user.name}</div>;
+};
+
+const UserCard = ({ id }) => (
+  <Suspense fallback="加载中">
+    <User key={id} id={id} />
+  </Suspense>
+);
+```
+
+参数变化时，组件内部的状态会重置，也可能会显示 fallback。在 React 18、19 中，把切换放到 startTransition 中，可以在加载时保留旧的内容。
+
 请求失败时，需要在 service 中抛出错误。如果请求成功了，但是组件因为返回的数据报错，马上在错误边界中重试，可能仍然使用这份数据，不会重新请求：
 
 ```js
@@ -881,9 +921,13 @@ const getUser = async () => {
 };
 ```
 
-页面上有多个错误边界，里面的组件都加载失败、反复重试时，有时点击重试不会重新请求，过几秒才恢复（[#120](https://github.com/ZhouYK/femo/issues/120)）。需要每次都重新请求时，在<strong>重试时更换 key</strong>：
+首次请求失败后，如果调用 `useModel` 的组件自身因为没有数据而抛错，失败结果通常只保留约 100 毫秒，让 React 完成重试渲染（[#120](https://github.com/ZhouYK/femo/issues/120)）。如果多个组件在同一个 `Suspense` 中互相等待，失败结果可能会保留更久，避免一直重新请求。
+
+如果是子组件抛错、React 同时重试多个独立组件，或者主线程繁忙导致点击先于清理定时器执行，重试时仍可能读到上次的失败结果。需要每次点击都立即重新请求时，在重试前调用 <a href="#clearSuspenseError">clearSuspenseError</a>：
 
 ```jsx
+import { clearSuspenseError, useModel } from 'femo';
+
 class Boundary extends React.Component {
   state = { failed: false };
 
@@ -901,24 +945,22 @@ class Boundary extends React.Component {
   }
 }
 
-const User = ({ id, attempt }) => {
-  const [user] = useModel(null, () => getUser(id), [id], { suspense: { key: `user-${id}-${attempt}` } });
+const User = ({ id }) => {
+  const [user] = useModel(null, () => getUser(id), [id], { suspense: { key: `user-${id}` } });
   if (!user) throw new Error('加载失败');
   return <div>{user.name}</div>;
 };
 
-// 重试次数放在错误边界外面，放在里面时，组件报错后会丢失
-const UserCard = ({ id }) => {
-  const [attempt, setAttempt] = useState(0);
-  return (
-    <Boundary onRetry={() => setAttempt((n) => n + 1)}>
-      <Suspense fallback="加载中">
-        <User id={id} attempt={attempt} />
-      </Suspense>
-    </Boundary>
-  );
-};
+const UserCard = ({ id }) => (
+  <Boundary onRetry={() => clearSuspenseError(`user-${id}`)}>
+    <Suspense fallback="加载中">
+      <User id={id} />
+    </Suspense>
+  </Boundary>
+);
 ```
+
+使用的版本还没有 clearSuspenseError 时，可以把重试次数拼进 key，比如 `user-${id}-${attempt}`，每次重试时加一。重试次数要放在错误边界外面，放在里面时，组件报错后会丢失。
 
 在服务端渲染时使用，需要添加 <a href="#SuspenseProvider">SuspenseProvider</a>。
 

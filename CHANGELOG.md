@@ -1,5 +1,76 @@
 # 更新日志
 
+## 3.5.1
+
+修复使用 `suspense.key` 首次加载后，`successful` 和 `error` 不正确的问题，公开的 API 没有变化。没有使用 `suspense.key` 的项目不受影响。
+
+升级前请检查使用了 `suspense.key` 的组件，以下代码的行为会变化：
+
+- 首次加载成功后，`successful` 从一直是 `false` 变为 `true`，根据它执行的 effect 和显示的内容会生效
+- 首次加载失败后，`error` 有值，`if (error) throw error` 这样的代码会进入错误边界
+
+### Suspense
+
+- 修复使用 `suspense.key` 首次加载后，`useModel` 返回的 `successful` 一直是 `false`，失败时也没有 `error` 的问题。现在和不使用 suspense 时一致，可以直接拿到失败的原因（[#175](https://github.com/ZhouYK/femo/pull/175)）：
+
+  ```jsx
+  const [user, , { error }] = useModel(null, () => getUser(id), [id], {
+    suspense: { key: `user-${id}` },
+  });
+  if (error) throw error;
+  ```
+
+- 开启 `persist` 后，依赖变化发出的请求失败时，使用同一个 key 的新组件也可以拿到 `error`（[#175](https://github.com/ZhouYK/femo/pull/175)）
+
+### 已知问题
+
+- 开启 `persist` 后，以下情况会不停地请求（[#177](https://github.com/ZhouYK/femo/issues/177)）。规避办法见 [README](https://github.com/ZhouYK/femo#persist)：
+  - 在 React 18、19 中，多个组件使用同一个 `suspense.key`，依赖同时变化，或者其中一个已经挂载后再新增一个
+  - 在 React 18 中，key 没有包含依赖，并且用到 `startTransition` 时快速切换依赖，只有一个组件时也会这样
+- 开启 `persist` 后，快速切换依赖，页面可能会一直显示另一个依赖的数据。比如从 a 切换到 b，b 还没有返回就切换回 a，页面会一直显示 b 的数据（[#178](https://github.com/ZhouYK/femo/issues/178)）。规避办法见 [README](https://github.com/ZhouYK/femo#persist)
+- 两个组件使用不同的 key 加载同一个 model 时，请求被取代的组件 `successful` 仍然是 `false`
+- 对 `useModel` 返回的 model 使用 `useDerivedStateWithModel` 时，首次加载后的 `successful` 和 `error` 仍然可能被清掉
+- 3.5.0 中列出的其他已知问题仍然存在
+
+## 3.5.0
+
+新增 `clearSuspenseError`，加载失败后点击重试时，可以确保重新请求。没有修改现有的行为，可以直接升级。
+
+### Suspense
+
+- 新增 `clearSuspenseError(key)`，清除这个 `suspense.key` 失败的结果，在错误边界中重试之前调用，重新渲染时会马上重新请求（[#173](https://github.com/ZhouYK/femo/pull/173)）：
+
+  ```jsx
+  <Boundary onRetry={() => clearSuspenseError(`user-${id}`)}>
+    <Suspense fallback="加载中"><User id={id} /></Suspense>
+  </Boundary>
+  ```
+
+  正在进行的请求和成功的数据不受影响。错误边界中有多个 key 时，需要逐个调用，详见 [README](https://github.com/ZhouYK/femo#clearSuspenseError)
+
+### 已知问题
+
+- 不调用 `clearSuspenseError`，也不在重试时更换 key 时，点击重试仍然可能不会重新请求，和 3.4.10 一样（[#120](https://github.com/ZhouYK/femo/issues/120)）
+- 使用 `suspense.key` 首次加载后，`useModel` 返回的 `successful` 一直是 `false`，失败时也没有 `error`，和之前的版本一样（[#172](https://github.com/ZhouYK/femo/issues/172)）
+- 3.4.9 中列出的已知问题仍然存在
+
+## 3.4.10
+
+减少加载失败后点击重试却没有重新请求的情况，公开的 API 没有变化，可以直接升级。没有使用 `suspense.key` 的项目不受影响。
+
+### Suspense
+
+- 减少页面上有多个错误边界，里面的组件都加载失败时，点击重试却没有重新请求的情况。调用 `useModel` 的组件因为没有数据而抛错时，失败的结果通常只保留约 100 毫秒，之后点击重试就会重新请求（[#134](https://github.com/ZhouYK/femo/pull/134)）
+- 多个组件在同一个 `Suspense` 中互相等待时，失败的结果仍然会保留更久，避免不停地请求
+
+### 已知问题
+
+- 以下情况中，点击重试仍然可能不会重新请求，并且可能持续几秒（测试中最长约 6 秒）。可以过几秒再点，需要每次都重新请求时，请在重试时更换 `suspense.key`，写法见 [README](https://github.com/ZhouYK/femo#options)（[#120](https://github.com/ZhouYK/femo/issues/120)）：
+  - 由子组件因为没有数据而抛错，和之前的版本一样
+  - React 同时重试多个独立的组件，主要出现在 React 19 中。只有两个错误边界时也可能遇到，和点击的时机有关
+  - 主线程繁忙，点击先于清理失败结果的定时器执行，这时再点一次就可以
+- 3.4.9 中列出的已知问题仍然存在
+
 ## 3.4.9
 
 修复 service 抛错或者组件挂起后，过期的请求可能没有取消的问题，公开的 API 没有变化，可以直接升级。
