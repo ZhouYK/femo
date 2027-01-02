@@ -855,7 +855,7 @@ const App = () => (
 ```typescript
 export interface SuspenseOptions {
   key: string; // 唯一。只能随请求参数变动，否则会有意外
-  persist?: boolean; // 默认false。false：只在第一次渲染时使用suspense能力；true：一直使用suspense能力
+  persist?: boolean; // 默认false。false：只在第一次渲染时使用suspense能力；true：一直使用suspense能力，目前有已知问题，见下方说明
 }
 ```
 
@@ -870,6 +870,30 @@ useModel(null, () => getUser(id), [id], { suspense: { key: `user-${id}` } });
 - 不同的请求使用相同的 key 和依赖：同时加载时，会显示同一份数据
 - 只放到依赖中：同一个页面上有多个 key 相同、依赖不同的组件时，会不停地发起请求
 - 只放到 key 中：参数变化后不会重新请求
+
+<span id="persist"></span>
+
+> ⚠️ persist 目前有两个已知问题，<strong>参数会快速切换，或者多个组件使用同一个 key 时，不要开启</strong>：
+>
+> - 快速切换参数后，页面可能会一直显示另一个参数的数据。比如从 a 切换到 b，b 还没有返回就切换回 a，页面会一直显示 b 的数据（[#178](https://github.com/ZhouYK/femo/issues/178)）
+> - 在 React 18、19 中，多个组件使用同一个 key，参数同时变化，或者其中一个已经挂载后再新增一个时，会不停地请求。在 React 18 中，key 没有包含参数并且用到 startTransition 时，只有一个组件也可能这样（[#177](https://github.com/ZhouYK/femo/issues/177)）
+
+如果参数变化时也要使用 suspense，可以不开启 persist，用 React 的 key 重新挂载组件：
+
+```jsx
+const User = ({ id }) => {
+  const [user] = useModel(null, () => getUser(id), [id], { suspense: { key: `user-${id}` } });
+  return <div>{user.name}</div>;
+};
+
+const UserCard = ({ id }) => (
+  <Suspense fallback="加载中">
+    <User key={id} id={id} />
+  </Suspense>
+);
+```
+
+参数变化时，组件内部的状态会重置，也可能会显示 fallback。在 React 18、19 中，把切换放到 startTransition 中，可以在加载时保留旧的内容。
 
 请求失败时，需要在 service 中抛出错误。如果请求成功了，但是组件因为返回的数据报错，马上在错误边界中重试，可能仍然使用这份数据，不会重新请求：
 
