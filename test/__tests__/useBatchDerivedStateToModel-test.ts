@@ -1,11 +1,11 @@
 import { renderHook, act } from '../utils/react';
-import { gluer, useBatchDerivedModel, useModel } from '../../src/index';
+import { glue, useBatchDerivedModel, useModel } from '../../src/index';
 
 describe('useBatchDerivedStateToModel test', () => {
   test('basic', () => {
-    const model_1 = gluer(1);
-    const model_2 = gluer(2);
-    const model_3 = gluer(3);
+    const model_1 = glue(1);
+    const model_2 = glue(2);
+    const model_3 = glue(3);
     let result: any[] = [];
     const callbackFn_1 = jest.fn(() => {
 

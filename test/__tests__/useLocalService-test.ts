@@ -1,8 +1,8 @@
 import { renderHook, act } from '../utils/react';
 import { useState } from 'react';
-import {  useModel, useLocalService, gluer, useIndividualModel } from '../../src';
+import { useModel, useLocalService, glue } from '../../src';
 
-const model = gluer(0);
+const model = glue(0);
 describe('useLocalService:useModel:test', () => {
 
   beforeEach(() => {
@@ -331,8 +331,8 @@ describe('useLocalService:useModel:test', () => {
 
   });
 });
-describe('useLocalService:useIndividualModel:test', () => {
-  test('useIndividualModel:useLocalService:basic', async () => {
+describe('useLocalService:internalModel:test', () => {
+  test('internalModel:useLocalService:basic', async () => {
     const { result, unmount, waitForNextUpdate } = renderHook(() => {
 
       const getAge = (s: number, data?: number) => {
@@ -342,7 +342,7 @@ describe('useLocalService:useIndividualModel:test', () => {
         return Promise.resolve(s + 1);
       }
 
-      const [age, clonedModel, { loading, service }] = useIndividualModel(0, getAge);
+      const [age, clonedModel, { loading, service }] = useModel(0, getAge);
       const [localService, { loading: localLoading }] = useLocalService(service);
       return {
         age,
@@ -392,7 +392,7 @@ describe('useLocalService:useIndividualModel:test', () => {
     });
   })
 
-  test('useIndividualModel:useLocalService:bubble:true', async () => {
+  test('useModel:useLocalService:bubble:true', async () => {
     const { result, unmount, waitForNextUpdate } = renderHook(() => {
       const [count, updateCount] = useState(0);
       const getAge = (s: number, data?: number) => {
@@ -402,7 +402,7 @@ describe('useLocalService:useIndividualModel:test', () => {
         return Promise.resolve(s + 1);
       }
 
-      const [age, clonedModel, { loading, service }] = useIndividualModel(0, getAge, [count]);
+      const [age, clonedModel, { loading, service }] = useModel(0, getAge, [count]);
       const [localService, { loading: localLoading }] = useLocalService(service, { bubble: true });
       return {
         age,
@@ -454,7 +454,7 @@ describe('useLocalService:useIndividualModel:test', () => {
 
   })
 
-  test('useIndividualModel:useLocalService:race', async () => {
+  test('useModel:useLocalService:race', async () => {
     const { result, unmount, waitForNextUpdate } = renderHook(() => {
       const [count, updateCount] = useState(0);
       const getAge = (s: number, data?: number) => {
@@ -464,7 +464,7 @@ describe('useLocalService:useIndividualModel:test', () => {
         return Promise.resolve(s + 1);
       }
 
-      const [age, clonedModel , { loading, successful, service }] = useIndividualModel(0, getAge, [count]);
+      const [age, clonedModel , { loading, successful, service }] = useModel(0, getAge, [count]);
       const [localService, { loading: localLoading, successful: localSuccessful }] = useLocalService(service);
       return {
         age,
@@ -553,7 +553,7 @@ describe('useLocalService:useIndividualModel:test', () => {
 
   });
 
-  test('useIndividualModel:useLocalService:race:bubble', async () => {
+  test('useModel:useLocalService:race:bubble', async () => {
     const { result, unmount, waitForNextUpdate } = renderHook(() => {
       const [count, updateCount] = useState(0);
       const getAge = (s: number, data?: number) => {
@@ -563,7 +563,7 @@ describe('useLocalService:useIndividualModel:test', () => {
         return Promise.resolve(s + 1);
       }
 
-      const [age, clonedModel, { loading, successful, service }] = useIndividualModel(0, getAge, [count]);
+      const [age, clonedModel, { loading, successful, service }] = useModel(0, getAge, [count]);
       const [localService, { loading: localLoading, successful: localSuccessful }] = useLocalService(service, {
         bubble: true,
       });

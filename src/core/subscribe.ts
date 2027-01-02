@@ -42,7 +42,7 @@ const subscribe = (deps: FemoModel<any>[], cb: Callback, callWhenSub = true, noC
     }
     // @ts-ignore
     if (dep[gluerUniqueFlagKey] !== gluerUniqueFlagValue) {
-      console.error(`Warning: dependency ${dep}, is not defined by gluer. Please check it!`)
+      console.error(`Warning: dependency ${dep}, is not defined by glue. Please check it!`)
     }
     initialDepsValue.push((dep as (...args: any[]) => any)());
   };

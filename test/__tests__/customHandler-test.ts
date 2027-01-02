@@ -1,11 +1,11 @@
-import { gluer } from '../../src';
+import { glue } from '../../src';
 
 describe('customHandler test', () => {
   test('customHandler should be called', () => {
     const mockFn = jest.fn((state, data) => {
       return { ...state, ...data };
     });
-    const mobilePhone = gluer(mockFn, {
+    const mobilePhone = glue(mockFn, {
       name: '小王',
       number: '17212349851',
     });
@@ -44,11 +44,11 @@ describe('customHandler test', () => {
     expect(customMockFn.mock.calls[0][1]).toEqual(data);
   });
   test('async customHandler test with async', async () => {
-    const name = gluer('小明');
-    const age = gluer((_state, data) => {
+    const name = glue('小明');
+    const age = glue((_state, data) => {
       return data + 2;
     }, 10);
-    const weight = gluer(async (_state, data) => {
+    const weight = glue(async (_state, data) => {
       return data * 10;
     }, 100);
 
@@ -71,18 +71,18 @@ describe('customHandler test', () => {
   });
 
   test('async customerHandler test with promise', async () => {
-    const name = gluer('小明');
-    const age = gluer((_state, data) => {
+    const name = glue('小明');
+    const age = glue((_state, data) => {
       return data + 2;
     }, 10);
-    const weight = gluer(async (_state, data) => {
+    const weight = glue(async (_state, data) => {
       return data * 10;
     }, 100);
 
     const final = name('入参', async () => {
       return '哈哈哈';
     });
-    expect(final).toEqual(Promise.resolve('哈哈哈'));
+    expect(final).toBeInstanceOf(Promise);
     // 异步更新，此时还未执行
     expect(name()).toBe('小明');
 
@@ -105,16 +105,16 @@ describe('customHandler test', () => {
       }
     });
 
-    expect(rejectPromise).toEqual(Promise.resolve('promise reject'));
+    expect(rejectPromise).toBeInstanceOf(Promise);
 
     const newAge = age(5, async (_state, data) => {
       return data + 1;
     });
-    expect(newAge).toEqual(Promise.resolve(7));
+    expect(newAge).toBeInstanceOf(Promise);
     expect(age()).toBe(10);
 
     const newWeight = weight(5);
-    expect(newWeight).toEqual(Promise.resolve(50));
+    expect(newWeight).toBeInstanceOf(Promise);
     expect(weight()).toBe(100);
   })
 })

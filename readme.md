@@ -543,7 +543,7 @@ someModel.race(fetchUser());
 - <a href="#useUpdateEffect">useUpdateEffect</a>
 - <a href="#useLocalService">useLocalService</a>
 
-已废弃的 API 见<a href="#deprecated">废弃的 API</a>。
+从 3.x 升级时，移除的 API 和替代写法见 [CHANGELOG](https://github.com/ZhouYK/femo/blob/master/CHANGELOG.md) 中 4.0.0 的迁移说明。
 
 
 ## <span id="useModel">useModel</span>
@@ -867,7 +867,6 @@ const App = () => (
 ```typescript
 export interface SuspenseOptions {
   key: string; // 唯一。只能随请求参数变动，否则会有意外
-  persist?: boolean; // 默认false。false：只在第一次渲染时使用suspense能力；true：一直使用suspense能力，目前有已知问题，见下方说明
 }
 ```
 
@@ -885,12 +884,19 @@ useModel(null, () => getUser(id), [id], { suspense: { key: `user-${id}` } });
 
 <span id="persist"></span>
 
-> ⚠️ persist 目前有两个已知问题，<strong>参数会快速切换，或者多个组件使用同一个 key 时，不要开启</strong>：
->
-> - 快速切换参数后，页面可能会一直显示另一个参数的数据。比如从 a 切换到 b，b 还没有返回就切换回 a，页面会一直显示 b 的数据（[#178](https://github.com/ZhouYK/femo/issues/178)）
-> - 在 React 18、19 中，多个组件使用同一个 key，参数同时变化，或者其中一个已经挂载后再新增一个时，会不停地请求。在 React 18 中，key 没有包含参数并且用到 startTransition 时，只有一个组件也可能这样（[#177](https://github.com/ZhouYK/femo/issues/177)）
+只有首次加载会使用 suspense。组件挂载后，依赖变化时会重新请求，但是不会再挂起：返回之前 `loading` 为 true，数据仍然是上一次的。参数会变化时，推荐直接使用 loading，不需要传入 suspense：
 
-如果参数变化时也要使用 suspense，可以不开启 persist，用 React 的 key 重新挂载组件：
+```jsx
+const User = ({ id }) => {
+  const [user, , { loading, error, service }] = useModel(null, () => getUser(id), [id]);
+  // 切换期间和请求失败后，user 仍然是上一个参数的数据，所以要先判断 loading 和 error
+  if (loading) return <div>加载中</div>;
+  if (error) return <button onClick={() => service()}>加载失败，重试</button>;
+  return <div>{user.name}</div>;
+};
+```
+
+如果参数变化时也要使用 suspense，可以用 React 的 key 重新挂载组件（代替 4.0 中移除的 `suspense.persist`）：
 
 ```jsx
 const User = ({ id }) => {
@@ -905,7 +911,22 @@ const UserCard = ({ id }) => (
 );
 ```
 
-参数变化时，组件内部的状态会重置，也可能会显示 fallback。在 React 18、19 中，把切换放到 startTransition 中，可以在加载时保留旧的内容。
+- 每次切换都会重新请求，并且显示离它最近的 Suspense 的 fallback，所以要在外面就近添加 Suspense。在 React 18、19 中，把切换放到 startTransition 中，可以在加载时保留旧的内容
+- 组件内部的状态会重置，需要保留的状态放到外层组件中
+- 数据保存在组件外的 model 时，<strong>不同的参数不要使用同一个 model</strong>，否则快速切换参数后，可能会一直显示另一个参数的数据。需要每个参数使用一个 model：
+
+```js
+const userModels = new Map();
+const getUserModel = (id) => {
+  if (!userModels.has(id)) userModels.set(id, glue(null));
+  return userModels.get(id);
+};
+
+// 已经有数据时直接返回，不会重新请求，也不会挂起
+useModel(getUserModel(id), (state) => state ?? getUser(id), [id], { suspense: { key: `user-${id}` } });
+```
+
+这些 model 会一直保留，参数很多时需要自己清理。不要在服务端渲染时这样使用，不同用户的请求会共用这些 model。在 React 17 中不要对组件外的 model 使用 suspense，见<a href="#suspense-react17">下面的说明</a>。
 
 请求失败时，需要在 service 中抛出错误。如果请求成功了，但是组件因为返回的数据报错，马上在错误边界中重试，可能仍然使用这份数据，不会重新请求：
 
@@ -964,21 +985,12 @@ const UserCard = ({ id }) => (
 
 在服务端渲染时使用，需要添加 <a href="#SuspenseProvider">SuspenseProvider</a>。
 
-> ⚠️ useSubscribe 已废弃，将在 4.0 移除。它在渲染时订阅，组件挂起时这次渲染会被丢弃，但订阅会残留，导致回调重复执行，组件卸载后也不会停止（[#75](https://github.com/ZhouYK/femo/issues/75)）。
-
 需要在组件中监听 model 时，在 useEffect 中使用 <a href="#subscribe">subscribe</a>：
 
 ```js
 const model = glue(0);
 
-// ❌ Content 会挂起，model 更新一次，report 会执行多次
-const Content = () => {
-  useSubscribe([model], (value) => report(value));
-  const [data] = useModel(null, getData, [], { suspense: { key: 'content' } });
-  return <div>{data}</div>;
-};
-
-// ✅ 组件挂载后才订阅，卸载时取消订阅
+// 组件挂载后才订阅，卸载时取消订阅
 const Content = () => {
   useEffect(() => subscribe([model], (value) => report(value)), []);
   const [data] = useModel(null, getData, [], { suspense: { key: 'content' } });
@@ -986,11 +998,13 @@ const Content = () => {
 };
 ```
 
-和 useSubscribe 不同的地方：
+需要注意：
 
 - 渲染之后、挂载之前的更新不会通知。默认会在挂载时用最新的值执行一次回调，不需要时将第三个参数设为 false
 - 回调中用到 props 或 state 时，需要放到 useEffect 的依赖中，否则拿到的是旧值。依赖变化时会重新订阅，默认也会再执行一次回调
 - 服务端渲染时不会执行回调
+
+<span id="suspense-react17"></span>
 
 > ⚠️ 在 React 17，以及使用 ReactDOM.render 的 React 18 中，不要在使用组件外 model 的组件中使用 suspense。数据返回之前，如果挂起的组件重新渲染，或者它订阅的 model 有更新，页面可能会无限渲染、失去响应（[#103](https://github.com/ZhouYK/femo/issues/103)）。
 
@@ -1103,23 +1117,9 @@ service 中也不要对组件外的 model 使用 race：不同用户的请求会
 
 #### 其他
 
-- 使用 suspense.key（包括已废弃的 suspenseKey）时，需要添加 <a href="#SuspenseProvider">SuspenseProvider</a>，否则会报错（3.3.4 及更早的版本中，不同的请求可能会串用数据）
+- 使用 suspense.key 时，需要添加 <a href="#SuspenseProvider">SuspenseProvider</a>，否则会报错（3.3.4 及更早的版本中，不同的请求可能会串用数据）
 - 服务端的数据不会传给浏览器，水合时会重新请求
 - genRegister 返回的 useRegister 会在渲染时注册 model，服务端不会自动注销
-
-### <span id="deprecated">废弃的 API</span>
-
-下面的 API 目前仍然可以使用，但不建议在新代码中使用：
-
-| 废弃的 API | 替代方案 |
-| :---- | :---- |
-| <span id="useIndividualModel">useIndividualModel</span> | <a href="#useModel">useModel</a>，参数和返回一致，直接替换即可 |
-| useLight、useSkipOnce | <a href="#useUpdateEffect">useUpdateEffect</a>，参数一致，直接替换即可 |
-| gluer | <a href="#glue">glue</a>，参数和返回一致，直接替换即可 |
-| options.suspenseKey | <a href="#options">options.suspense.key</a> |
-| 类型 GluerReturn | FemoModel |
-| 类型 GluerReturnFn | GlueReturnFn |
-
 
 ## 类型支持
 

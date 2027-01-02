@@ -1,5 +1,4 @@
 import useModel from '../../src/hooks/useModel';
-import useIndividualModel from '../../src/hooks/useIndividualModel';
 import { act, renderHook } from "../utils/react";
 import glue from "../../src/core/glue";
 import {useEffect, useState} from "react";
@@ -95,7 +94,7 @@ describe('useModel test', () => {
     expect(result.current.successful).toBe(true);
 
     act(() => {
-      // count的更新会引起service更新，在useIndividualModel中会用最新的service执行一次
+      // count的更新会引起service更新，在useModel中会用最新的service执行一次
       result.current.updateCount(5);
     });
 
@@ -108,7 +107,7 @@ describe('useModel test', () => {
     expect(result.current.successful).toBe(true);
 
     act(() => {
-      // count的更新会引起service更新，在useIndividualModel中会用最新的service执行一次
+      // count的更新会引起service更新，在useModel中会用最新的service执行一次
       // 但是service中做了条件判断，当count >= 6时直接返回当前的state。
       result.current.updateCount(6);
     });
@@ -656,7 +655,7 @@ describe('useModel test', () => {
     })
 
     const { result: result_1, unmount: unmount_1, waitForNextUpdate: waitForNextUpdate_1, waitForUpdate: waitForUpdate_1 } = renderHook(() => {
-      const [state, modelWithStatus, { loading, successful }] = useIndividualModel<number>(0, (s) => {
+      const [state, modelWithStatus, { loading, successful }] = useModel<number>(0, (s) => {
         return s;
       }, [], {
         onUpdate: onUpdateMock_1,
@@ -1003,7 +1002,7 @@ describe('useModel test', () => {
     })
 
     const { result: result_1, unmount: unmount_1, waitForNextUpdate: waitForNextUpdate_1, waitForUpdate: waitForUpdate_1 } = renderHook(() => {
-      const [state, modelWithStatus, { loading, successful }] = useIndividualModel<number>(0, (s) => {
+      const [state, modelWithStatus, { loading, successful }] = useModel<number>(0, (s) => {
         return s;
       }, [], {
         onChange: onChangeMock_1,

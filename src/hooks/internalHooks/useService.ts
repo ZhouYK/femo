@@ -9,7 +9,7 @@ import {
 import { getLatestRace, markAutoLoad, unmarkAutoLoad } from '../../core/derivedWrite';
 import { isRaceError } from '../../core/genRaceQueue';
 import { CustomerPromise, SuspenseCache, useSuspenseCache } from '../../core/suspenseCache';
-import { depsDifferent, isAsync, isModel } from '../../tools';
+import { depsDifferent, isAsync, isDevelopment, isModel } from '../../tools';
 import { runtimePromiseDeprecatedVarAssignment, StatusHolder } from './useCloneModel';
 import useCommitEffect from './useCommitEffect';
 
@@ -37,6 +37,23 @@ const checkSuspenseCache = (type: SuspenseCache['type'], key: string, result: an
   // 请求已经发出，避免失败时出现未处理的异常
   Promise.resolve(result).catch(() => undefined);
   throw new Error(`femo: 服务端渲染时使用 suspense.key（${key}），需要在 Suspense 外层添加 SuspenseProvider，每个请求渲染一个`);
+};
+
+// 4.0 移除了 suspenseKey 和 suspense.persist。没有类型检查时，传入后没有任何效果，也不会报错。每个 key 提示一次，方便找到所有使用的地方；
+// 每个选项最多提示 10 个，避免 key 是动态生成的时候一直提示
+const createRemovedReporter = (getMessage: (key: string) => string) => {
+  const reportedKeys = new Set<string>();
+  return (key: string) => {
+    if (!isDevelopment() || reportedKeys.has(key) || reportedKeys.size >= 10) return;
+    reportedKeys.add(key);
+    console.error(getMessage(key));
+  };
+};
+const reportSuspenseKey = createRemovedReporter((key) => `femo: options.suspenseKey（${key}）已经在 4.0 中移除，请改为 options.suspense.key`);
+const reportPersist = createRemovedReporter((key) => `femo: options.suspense.persist（key：${key}）已经在 4.0 中移除，依赖变化时不会再挂起。请使用返回的 loading 判断，或者给组件添加 React 的 key`);
+const checkRemovedOptions = (options: any) => {
+  if (options?.suspenseKey) reportSuspenseKey(options.suspenseKey);
+  if (options?.suspense?.persist && options.suspense.key) reportPersist(options.suspense.key);
 };
 
 export const suspenseExpireConfig = {
@@ -140,8 +157,9 @@ const expireSuspenseCache = ({ promises, deps }: SuspenseCache, key: string, fir
 };
 
 const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, statusHolder: StatusHolder, service?: Service<T, D>, deps?: any[], options?: ServiceOptions): [LocalService<T, D>] => {
-  const { suspenseKey, suspense, control, autoLoad, } = options || {};
-  const susKey = suspenseKey || suspense?.key;
+  const { suspense, control, autoLoad, } = options || {};
+  const susKey = suspense?.key;
+  checkRemovedOptions(options);
   const suspenseCache = useSuspenseCache();
   const { type: cacheType, promises: cache, deps: cacheDeps } = suspenseCache;
   const depsRef = useRef<any[] | undefined>(deps);
@@ -193,12 +211,11 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, status
   // 首次渲染使用的缓存
   const usedPromiseRef = useRef<CustomerPromise | undefined>(undefined);
 
-  const susPersist = suspense?.persist;
   let depsIsDifferent = false;
   let reloads = 0;
-  // 没有开启 persist 时，只有首次渲染会使用缓存。挂载后不能再读取或者删除，它可能属于其他正在加载的组件
-  const canUseCache = susPersist || !mountedRef.current;
-  const isFirstLoad = suspenseCache.retain && !mountedRef.current;
+  // 只有首次渲染会使用缓存。挂载后不能再读取或者删除，它可能属于其他正在加载的组件
+  const canUseCache = !mountedRef.current;
+  const isFirstLoad = suspenseCache.retain && canUseCache;
 
   // 首次加载时组件会挂起，状态随着被丢弃的渲染丢失了，需要从缓存中恢复。组件自己的请求还在进行时，由它更新状态
   const restoreStatus = (successful: boolean, error: any = null) => {
@@ -211,7 +228,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, status
     depsIsDifferent = depsDifferent(dps, deps);
     if (!depsIsDifferent) {
       if (promise.success) {
-        // 如果是useIndividualModel或者在发生throw的组件中生成的model，会在初始Suspense完成后完全重新生成（发生Suspense组件的特性：会恢复到throw前状态，再次尝试执行）
+        // 如果是组件内的model，或者在发生throw的组件中生成的model，会在初始Suspense完成后完全重新生成（发生Suspense组件的特性：会恢复到throw前状态，再次尝试执行）
         // 所以这里需要将最后的data静默更新到model中去
         const usedByModel = isFirstLoad && promise.used?.model === model;
         if (!usedByModel) {
@@ -231,7 +248,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, status
             reloads = (promise.reloads ?? 0) + 1;
           }
         }
-        // 使用了缓存的数据，状态也要一致：组件之前可能加载失败过，缓存来自使用同一个 key 的其他组件
+        // 使用了缓存的数据，状态也要一致
         if (!usedByModel || (firstRenderFlagRef.current && !reloads)) restoreStatus(true);
         if (firstRenderFlagRef.current && !reloads) {
           firstRenderFlagRef.current = false;
@@ -254,7 +271,7 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, status
         }
         if (firstRenderFlagRef.current) {
           firstRenderFlagRef.current = false;
-          if (!mountedRef.current) restoreStatus(false, isRaceError(promise.error) ? null : promise.error);
+          restoreStatus(false, isRaceError(promise.error) ? null : promise.error);
         }
       } else {
         suspend(promise, isFirstLoad);
@@ -316,45 +333,22 @@ const useService = <T, D>(model: FemoModel<T>, clonedModel: FemoModel<T>, status
 
 
   if (depsDifferent(depsRef.current, deps)) {
-    if (susKey && susPersist && cache.has(susKey) && !depsIsDifferent) {
-      cache.delete(susKey);
-    } else if (typeof service === 'function') {
-        // 只有开启了 autoLoad 才会主动发请求
-        if (autoLoad) {
-          const result = service(clonedModel(), undefined, getDifferentIndex(depsRef.current, deps));
-          if (isAsync(result)) {
-            if (susPersist && susKey) checkSuspenseCache(cacheType, susKey, result);
-            const p = autoRace(result);
-            if (susPersist && susKey) {
-              markAutoLoad(autoLoadRef.current);
-              const tmpP: CustomerPromise = p.then((data) => {
-                tmpP.success = true;
-                tmpP.data = data;
-                tmpP.settledAt = Date.now();
-              }).catch((err) => {
-                tmpP.success = false;
-                tmpP.error = err;
-                tmpP.settledAt = Date.now();
-                return Promise.reject(err);
-              });
-              cache.set(susKey, tmpP);
-              cacheDeps.set(susKey, deps);
-              throw tmpP;
-            }
-          } else if (depsIsDifferent) {
-            // 如果当次是非异步更新且上一次是suspense状态，不管上一个promise有没有更新成功，都将其竞争掉
-            cache.delete(susKey as string);
-            clonedModel.race(result);
-          } else {
-            // 现在 race 可作用于非异步数据
-            clonedModel.race(result);
-          }
-        }
+    // 只有开启了 autoLoad 才会主动发请求
+    if (typeof service === 'function' && autoLoad) {
+      const result = service(clonedModel(), undefined, getDifferentIndex(depsRef.current, deps));
+      if (isAsync(result)) {
+        autoRace(result);
+      } else {
+        // 如果当次是非异步更新且上一次是suspense状态，不管上一个promise有没有更新成功，都将其竞争掉
+        if (depsIsDifferent) cache.delete(susKey as string);
+        // 现在 race 可作用于非异步数据
+        clonedModel.race(result);
       }
+    }
     depsRef.current = [...(deps || [])];
   } else if (susKey && canUseCache && cache.has(susKey)) {
     if (depsIsDifferent) {
-      // 依赖不同，说明缓存属于另一次还没有提交的渲染（比如 startTransition 中的更新）。直接删除会让它重试时重新请求，不断循环
+      // 依赖不同，说明缓存属于其他还没有提交的渲染。直接删除会让它重试时重新请求，不断循环
       expireSuspenseCache(suspenseCache, susKey);
     } else if (isFirstLoad) {
       // 首次渲染不一定会提交：同一个 Suspense 中还有其他组件在等待时，这次渲染会被丢弃，组件的状态也不会保留。等挂载后再删除

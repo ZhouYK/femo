@@ -5,7 +5,7 @@ import * as React from 'react';
 import * as ReactDOMServer from 'react-dom/server';
 import { Writable } from 'stream';
 import {
-  FemoModel, glue, useBatchDerivedModel, useDerivedModel, useDerivedState, useDerivedStateWithModel, useModel, useSubscribe, SuspenseProvider,
+  FemoModel, glue, useBatchDerivedModel, useDerivedModel, useDerivedState, useDerivedStateWithModel, useModel, SuspenseProvider,
 } from '../../src';
 import { pendingSet, serverReleaseConfig } from '../../src/core/serverRelease';
 import { callbackToModelsMap, modelToCallbacksMap } from '../../src/core/unsubscribe';
@@ -53,7 +53,6 @@ describe('SSR', () => {
     ['useDerivedStateWithModel', (model) => useDerivedStateWithModel(glue(0), () => model(), [model])],
     ['useDerivedModel', (model) => useDerivedModel(0, model(), (source) => source)],
     ['useBatchDerivedModel', (model) => useBatchDerivedModel(0, { source: model(), callback: (source: number) => source })],
-    ['useSubscribe', (model) => useSubscribe([model], () => undefined)],
   ])('subscriptions are released: %s', async (_name, useHook) => {
     const model = glue(0);
     const App = () => {
@@ -86,7 +85,6 @@ describe('SSR', () => {
     const App = () => {
       useModel(model);
       useDerivedState(() => model(), [model]);
-      useSubscribe([model], () => undefined);
       throw new Error('failed');
     };
     expect(() => renderToString(<App />)).toThrow('failed');
@@ -130,11 +128,10 @@ describe('SSR', () => {
       });
       const [, , { loading }] = useModel(0, () => later(1, 1));
       const [derived] = useDerivedState(() => model() * 10, [model]);
-      useSubscribe([model], (s) => { calls.push(['subscribe', s]); });
       return <p>{`${state}:${loading}:${derived}`}</p>;
     };
     expect(renderToString(<App />)).toContain('3:true:10');
-    expect(calls).toEqual([['change', 3], ['update', 3], ['subscribe', 1]]);
+    expect(calls).toEqual([['change', 3], ['update', 3]]);
   });
 
   test('callbacks of an async service', async () => {

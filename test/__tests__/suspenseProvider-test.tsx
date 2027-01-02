@@ -65,10 +65,10 @@ describe('suspense in browser', () => {
   });
 
   // README 中推荐的写法：参数同时放到 key 和依赖中
-  test.each([false, true])('params in both key and deps, persist: %s', async (persist) => {
+  test('params in both key and deps', async () => {
     const service = jest.fn((id: number) => later(`${id};`, 10));
     const User = ({ id }: { id: number }) => (
-      <>{useModel('', () => service(id), [id], { suspense: { key: `browser-user-${persist}-${id}`, persist } })[0]}</>
+      <>{useModel('', () => service(id), [id], { suspense: { key: `browser-user-${id}` } })[0]}</>
     );
     const page = (key: string, ...ids: number[]) => (
       <React.Fragment key={key}>

@@ -335,15 +335,15 @@ test('derived result is merged with merge policy', async () => {
   expect(model()).toEqual({ a: 1, b: 2 });
 });
 
-// suspense.persist 切换依赖时，组件会挂起
+// 用 React 的 key 切换参数时，新的组件会挂起
 (reactMajor > 17 ? test : test.skip)('request sent by a suspended component when the dependency is updated', async () => {
   const model = glue('init');
   const requests = [1, 2].map(() => defer());
   const Loader = ({ id }: { id: number }) => (
-    <>{useModel<string>(model, () => requests[id - 1].promise, [id], { suspense: { key: 'derivedRace-persist', persist: true } })[0]}</>
+    <>{useModel<string>(model, () => requests[id - 1].promise, [id], { suspense: { key: `derivedRace-remount-${id}` } })[0]}</>
   );
   const Derived = ({ id }: { id: number }) => <>{useDerivedStateWithModel<string>(model, () => `pending${id}`, [id])[0]}</>;
-  const App = ({ id }: { id: number }) => <><Suspense fallback="fallback"><Loader id={id} /></Suspense>|<Derived id={id} /></>;
+  const App = ({ id }: { id: number }) => <><Suspense fallback="fallback"><Loader key={id} id={id} /></Suspense>|<Derived id={id} /></>;
   const { container, rerender } = render(<App id={1} />);
   requests[0].resolve('data1');
   await waitForText(container, 'data1|data1');
