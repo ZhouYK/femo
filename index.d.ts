@@ -60,7 +60,6 @@ export type LocalServiceHasStatus<T> = LocalService<T>;
 
 export interface SuspenseOptions {
   key: string;
-  persist?: boolean;
 }
 
 export interface ServiceOptions<S = any> {

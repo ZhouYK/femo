@@ -21,7 +21,6 @@ const Child: FC<Props> = (props) => {
   const [r] = useModel(0, getList, [a, b], {
     suspense: {
       key: suspenseKeys[0],
-      persist: true,
     }
   })
 

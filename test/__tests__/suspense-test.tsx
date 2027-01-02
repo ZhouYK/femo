@@ -10,7 +10,9 @@ describe('suspense test', () => {
     act(() => {
       container.querySelector('button')?.click();
     });
-    expect(container.textContent).toContain('加载中');
+    // 挂载之后依赖变化，不会再挂起，继续显示原来的数据
+    expect(container.textContent).not.toContain('加载中');
+    expect(container.textContent).toContain('拉取数据:0');
     unmount();
   })
 })

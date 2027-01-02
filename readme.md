@@ -855,7 +855,6 @@ const App = () => (
 ```typescript
 export interface SuspenseOptions {
   key: string; // 唯一。只能随请求参数变动，否则会有意外
-  persist?: boolean; // 默认false。false：只在第一次渲染时使用suspense能力；true：一直使用suspense能力，目前有已知问题，见下方说明
 }
 ```
 
@@ -873,12 +872,19 @@ useModel(null, () => getUser(id), [id], { suspense: { key: `user-${id}` } });
 
 <span id="persist"></span>
 
-> ⚠️ persist 目前有两个已知问题，<strong>参数会快速切换，或者多个组件使用同一个 key 时，不要开启</strong>：
->
-> - 快速切换参数后，页面可能会一直显示另一个参数的数据。比如从 a 切换到 b，b 还没有返回就切换回 a，页面会一直显示 b 的数据（[#178](https://github.com/ZhouYK/femo/issues/178)）
-> - 在 React 18、19 中，多个组件使用同一个 key，参数同时变化，或者其中一个已经挂载后再新增一个时，会不停地请求。在 React 18 中，key 没有包含参数并且用到 startTransition 时，只有一个组件也可能这样（[#177](https://github.com/ZhouYK/femo/issues/177)）
+只有首次加载会使用 suspense。组件挂载后，依赖变化时会重新请求，但是不会再挂起：返回之前 `loading` 为 true，数据仍然是上一次的。参数会变化时，推荐直接使用 loading，不需要传入 suspense：
 
-如果参数变化时也要使用 suspense，可以不开启 persist，用 React 的 key 重新挂载组件：
+```jsx
+const User = ({ id }) => {
+  const [user, , { loading, error, service }] = useModel(null, () => getUser(id), [id]);
+  // 切换期间和请求失败后，user 仍然是上一个参数的数据，所以要先判断 loading 和 error
+  if (loading) return <div>加载中</div>;
+  if (error) return <button onClick={() => service()}>加载失败，重试</button>;
+  return <div>{user.name}</div>;
+};
+```
+
+如果参数变化时也要使用 suspense，可以用 React 的 key 重新挂载组件（代替 4.0 中移除的 `suspense.persist`）：
 
 ```jsx
 const User = ({ id }) => {
@@ -893,7 +899,22 @@ const UserCard = ({ id }) => (
 );
 ```
 
-参数变化时，组件内部的状态会重置，也可能会显示 fallback。在 React 18、19 中，把切换放到 startTransition 中，可以在加载时保留旧的内容。
+- 每次切换都会重新请求，并且显示离它最近的 Suspense 的 fallback，所以要在外面就近添加 Suspense。在 React 18、19 中，把切换放到 startTransition 中，可以在加载时保留旧的内容
+- 组件内部的状态会重置，需要保留的状态放到外层组件中
+- 数据保存在组件外的 model 时，<strong>不同的参数不要使用同一个 model</strong>，否则快速切换参数后，可能会一直显示另一个参数的数据。需要每个参数使用一个 model：
+
+```js
+const userModels = new Map();
+const getUserModel = (id) => {
+  if (!userModels.has(id)) userModels.set(id, glue(null));
+  return userModels.get(id);
+};
+
+// 已经有数据时直接返回，不会重新请求，也不会挂起
+useModel(getUserModel(id), (state) => state ?? getUser(id), [id], { suspense: { key: `user-${id}` } });
+```
+
+这些 model 会一直保留，参数很多时需要自己清理。不要在服务端渲染时这样使用，不同用户的请求会共用这些 model。在 React 17 中不要对组件外的 model 使用 suspense，见<a href="#suspense-react17">下面的说明</a>。
 
 请求失败时，需要在 service 中抛出错误。如果请求成功了，但是组件因为返回的数据报错，马上在错误边界中重试，可能仍然使用这份数据，不会重新请求：
 
@@ -970,6 +991,8 @@ const Content = () => {
 - 渲染之后、挂载之前的更新不会通知。默认会在挂载时用最新的值执行一次回调，不需要时将第三个参数设为 false
 - 回调中用到 props 或 state 时，需要放到 useEffect 的依赖中，否则拿到的是旧值。依赖变化时会重新订阅，默认也会再执行一次回调
 - 服务端渲染时不会执行回调
+
+<span id="suspense-react17"></span>
 
 > ⚠️ 在 React 17，以及使用 ReactDOM.render 的 React 18 中，不要在使用组件外 model 的组件中使用 suspense。数据返回之前，如果挂起的组件重新渲染，或者它订阅的 model 有更新，页面可能会无限渲染、失去响应（[#103](https://github.com/ZhouYK/femo/issues/103)）。
 

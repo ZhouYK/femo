@@ -30,6 +30,41 @@ test('each suspenseKey is reported once in development', async () => {
   }
 });
 
+test('suspense.persist has no effect and is reported once for each key in development', async () => {
+  const error = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  const reported = () => error.mock.calls.map(([message]) => /suspense\.persist（key：(.*?)）/.exec(String(message))?.[1]).filter(Boolean);
+  try {
+    let setId: (id: string) => void = () => undefined;
+    const App = () => {
+      const [id, changeId] = React.useState('a');
+      setId = changeId;
+      const suspense: any = { key: 'removedApi-persist', persist: true };
+      const [data, , { loading }] = useModel<string>('', () => wait(30).then(() => id), [id], { suspense });
+      return <>{`${id}:${data}:${loading}`}</>;
+    };
+    const { container } = render(<React.Suspense fallback="fallback"><App /></React.Suspense>);
+    const waitForText = async (text: string) => {
+      for (let i = 0; i < 100 && container.textContent !== text; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await wait();
+      }
+      expect(container.textContent).toBe(text);
+    };
+    await waitForText('a:a:false');
+    // 依赖变化时不会挂起，通过 loading 判断
+    act(() => setId('b'));
+    expect(container.textContent).toBe('b:a:true');
+    await waitForText('b:b:false');
+    expect(reported()).toEqual(isDevelopment ? ['removedApi-persist'] : []);
+
+    const Item = ({ name }: { name: string }) => <>{useModel(name, undefined, [], { suspense: { key: name, persist: true } } as any)[0]}</>;
+    render(<>{Array.from({ length: 20 }, (_, index) => <Item key={index} name={`item${index}`} />)}</>);
+    expect(reported()).toHaveLength(isDevelopment ? 10 : 0);
+  } finally {
+    error.mockRestore();
+  }
+});
+
 // 直接使用 ES 产物，并且没有替换 process.env.NODE_ENV
 test('useModel works without process when suspenseKey is not used', () => {
   const values: number[] = [];

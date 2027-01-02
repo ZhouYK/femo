@@ -52,3 +52,7 @@ userModel.race(getUser(1)).then((next) => next.notExist);
 promise.notExist = true;
 // @ts-expect-error
 export const wrongFlag: ErrorFlag = 'other';
+
+// 4.0 移除了 suspense.persist
+// @ts-expect-error
+export const usePersist = () => useModel(userModel, () => getUser(1), [], { suspense: { key: 'user', persist: true } });
