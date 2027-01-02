@@ -1,5 +1,143 @@
 # 更新日志
 
+## 4.0.0
+
+包含不兼容的改动，升级前请检查有没有用到下面三项，都没有用到的项目可以直接升级：
+
+- **merge 策略**（`updatePolicy: 'merge'`）：`race` 的竞争规则和默认的 replace 策略统一，**有些写法升级后会丢失数据，而且不会报错**，见 [race 的竞争规则](#race-的竞争规则)（[#167](https://github.com/ZhouYK/femo/pull/167)）
+- **已经废弃的 API**：全部移除，见 [移除的 API](#移除的-api)（[#168](https://github.com/ZhouYK/femo/pull/168)）
+- **`suspense.persist`**：移除，依赖变化时不再挂起，见 [suspense.persist](#suspensepersist)（[#168](https://github.com/ZhouYK/femo/pull/168)）
+
+建议升级后先在开发模式下运行一遍，没有改完的 `suspenseKey`、`persist`，以及部分丢失数据的 merge 写法会在控制台提示。
+
+### race 的竞争规则
+
+**两种策略下，`race` 都只保留最后一个。** 策略只决定怎样更新数据：replace 替换，merge 浅合并。
+
+以前 merge 策略下，同时进行的多个 `race` 不会互相取消，结果按照发出的顺序合并。现在后面的 `race`（包括传入同步数据的）会取代前面还没有完成的，被取代的请求：
+
+- 返回的数据全部丢弃，不会合并
+- 返回的 promise 会 reject，`isRaceError` 为 `true`。请求本身失败时也一样，不再抛出原始错误
+
+`useModel` 自动执行的 service、返回的 service 和 `useLocalService` 内部使用的就是 `race`，规则相同。
+
+同时解决了 merge 策略下的两个问题：
+
+- 同步 `race` 更新的数据，不会再被更早的请求覆盖（3.4.7 中列出的已知问题）
+- 前面的请求很慢或者一直不返回时，后面的请求不用再等待
+
+`useDerivedStateWithModel` 和请求之间的关系，两种策略也一致了，规则见 3.4.8。
+
+#### 迁移
+
+先搜索 `updatePolicy` 和 `GlueConflictPolicy.merge`，找到使用 merge 策略的节点，再检查有没有多个更新可能同时进行。同时满足下面的条件，不用修改：
+
+- 同一时间只有一个请求，期间没有其他 `race`，也没有 `useDerivedStateWithModel` 更新它
+- 请求不是在其他节点更新时的回调中用 `race` 发出的，包括 `onChange`、`onUpdate`、`subscribe`、`watch`、`useDerivedState`，以及 `useModel` 的 `onChange` 选项
+- 没有用 `genRaceQueue` 管理它的更新，service 中也没有对它使用 `race`
+
+**标有 ⚠️ 的写法升级后会丢失数据，而且不会报错。** 开发模式下，被取代的请求返回的数据丢失时，会在控制台提示，可以用来帮助查找。每个节点只提示一次，改好后请再运行一次，同一个节点可能还有其他地方需要修改。
+
+用 `race` 清空、重置数据，或者后面的请求本来就没有某个字段时，也可能提示，确认不需要这些数据后可以忽略。
+
+没有提示不代表没有问题，下面几种可能不会提示，需要自己检查：
+
+- 最后一个请求也返回了这个字段，但其中只有旧数据和自己的部分，比如 `{ ...model(), user }`、`{ byId: { ...model().byId, [id]: detail } }`、`{ list: [...model().list, ...page] }`
+- 乐观更新、轮询、`genRaceQueue`
+- 被取代的请求失败，或者有请求一直没有返回
+
+**同时加载多份数据**
+
+| 以前的写法 | 升级后 | 改为 |
+| :---- | :---- | :---- |
+| ⚠️ 用 `useModel` 加载同一个节点的不同字段，包括多个组件、同一个组件中的多个 `useModel`，或者同一个 `service` 使用不同的参数 | 只有最后一个请求的数据，其他组件没有自己的数据。它们的 `successful` 也是 `true`；首次加载使用 `suspense.key` 时是 `false` | 拆成多个节点，需要合在一起时用 `useDerivedState` |
+| ⚠️ 列表的每一项各自加载，保存到同一个节点：`{ [id]: detail }`、`{ byId: { ...model().byId, [id]: detail } }` | 只有最后一项的数据 | 每一项使用自己的节点：`useModel(null, () => fetchDetail(id), [id])`；或者用一个请求加载 |
+| ⚠️ 连续调用 `model.race(fetchList())`、`model.race(fetchUser())` | 只有最后一个请求的数据 | 合成一个 `race`，在里面用 `Promise.all`。一个失败时全部没有数据，需要保留成功的，用 `Promise.allSettled` |
+| ⚠️ 同时加载多页，追加到列表：`{ list: [...model().list, ...page] }` | 只追加最后一个请求的数据 | 上一页加载完成后，再加载下一页 |
+| ⚠️ service 同步返回当前数据或者部分数据：`(state) => id ? fetchDetail(id) : state`、`() => ({ tab })` | 其他组件的请求被取代 | 拆成多个节点 |
+| ⚠️ 最后一个请求失败，依赖前面请求的数据 | 前面的请求已经被取代，保持原来的数据，错误只出现在最后一个组件中 | 失败后重新请求 |
+
+**请求期间更新数据**
+
+| 以前的写法 | 升级后 | 改为 |
+| :---- | :---- | :---- |
+| ⚠️ 用 `model.race({ page: 2 })` 或者 `model.race(Promise.resolve({ page: 2 }))`（3.4.7 中建议的写法）更新其他字段 | 请求的数据全部丢失 | `model({ page: 2 })`，并且请求不要返回 `page`，否则会覆盖它 |
+| ⚠️ service 中返回或者等待同一个节点的 `model.race(...)` | 取代了自己，没有数据，也没有 `error`。服务端渲染使用 `suspense.key` 时会报错 | 直接返回请求；中间的数据用 `model(...)` 更新 |
+| ⚠️ 乐观更新，用 `race` 提交 | 被其他更新取代后，不知道提交是否成功，可能没有回滚，或者错误地回滚 | 提交不使用 `race`：先 `model({ like: 1 })`，再 `model(await post())`，失败时用 `model(...)` 回滚 |
+| ⚠️ `useDerivedStateWithModel` 在请求期间因为依赖变化更新了这个节点，或者请求期间才挂载 | 请求被取代。`useModel` 在同一次渲染中自动发出的请求不受影响，比如首次加载，或者请求和派生使用同一个依赖 | 用 `useDerivedState` 计算，不写回节点 |
+| ⚠️ 在节点 A 更新时的回调（`onChange`、`subscribe`、`watch`、`useDerivedState` 等）中调用 `B.race(请求)`，请求完成前 A 又用 `race` 更新 | B 的请求被取消，即使这次没有给 B 发新的请求。比如切换 tab 时分别加载不同的节点，前一个 tab 的数据会丢失 | B 的数据仍然需要时，改为 `B(请求)`，但是 B 连续请求时不再有竞争保护；不需要时（比如取消选中）不用修改 |
+| ⚠️ 用 `model.race` 轮询，请求的时间比间隔长 | 每次都被下一次取代，数据一直不更新 | 上一次结束后，再发下一次 |
+
+**其他**
+
+| 以前的写法 | 升级后 | 改为 |
+| :---- | :---- | :---- |
+| ⚠️ 用 `genRaceQueue` 管理 `model(请求)` | 以前 merge 策略下不起作用，现在只保留最后一个。不同的节点共用一个队列时也会互相取消，`clear()` 会取消还没有完成的请求 | 都需要保留时，不要放进同一个队列 |
+| 调用 `model.race(...)` 没有写 `catch` | 被取代时，出现未处理的 rejection | 加上 `catch`，用 `isRaceError` 判断 |
+| `await`、`Promise.all` 等待多个 `race` | 被取代的会 reject | 合成一个 `race`，或者用 `isRaceError` 判断 |
+
+`model(...)` 不处理竞争，不会取代请求，也不会被 `race` 取代，适合更新和请求不同的字段。需要注意：
+
+- 请求返回相同的字段时，会覆盖它更新的数据
+- 用它发出请求（`model(fetchList())`）时，先发出的如果后返回，会覆盖新的数据
+- 直接调用时不会改变组件的 `loading`，需要时使用 `useModel` 返回的 model
+
+### 移除的 API
+
+| 移除的 API | 改为 |
+| :---- | :---- |
+| `gluer` | `glue`，直接改名 |
+| `useLight`、`useSkipOnce` | `useUpdateEffect`，直接改名 |
+| `useIndividualModel` | `useModel`，直接改名。⚠️ 如果传入的是组件外的 model，需要改为 `useModel(() => model())`：前者会复制一份数据，直接改名后会共用外部的 model，组件中的修改会影响其他地方 |
+| `options.suspenseKey` | `options.suspense.key`。⚠️ JavaScript 项目，以及 TypeScript 中通过变量或者展开传入、并且还有其他有效的选项时，不改也不会报错，但是不会再挂起，页面会先显示没有数据的状态。请搜索 `suspenseKey` 全部修改；开发模式下会在控制台提示，每个 key 一次，最多 10 个 |
+| `options.suspense.persist` | 使用返回的 `loading` 判断，或者用 React 的 `key` 重新挂载组件，见下面的说明 |
+| `useSubscribe` | 在 `useEffect` 中使用 `subscribe`，见下面的说明 |
+| `runtimeVar` | 内部使用的变量，没有替代 |
+| 类型 `GluerReturn`、`GluerReturnFn` | `FemoModel`、`GlueReturnFn` |
+| 类型 `RuntimeVar`、`RuntimeUpdateOrigin` | 内部使用的类型，没有替代 |
+
+#### suspense.persist
+
+开启 `persist` 后，依赖变化时组件会再次挂起。但是多个组件使用同一个 key 时，可能会不停地请求（[#177](https://github.com/ZhouYK/femo/issues/177)）；快速切换依赖时，可能会一直显示其他依赖的数据（[#178](https://github.com/ZhouYK/femo/issues/178)）。移除后，只有首次加载会挂起。
+
+⚠️ JavaScript 项目，以及 TypeScript 中通过变量传入时，不改也不会报错，但是依赖变化后、请求返回之前，页面会继续显示上一次的数据，不再显示 `fallback`。请搜索 `persist` 全部修改；开发模式下会在控制台提示，每个 key 一次，最多 10 个。
+
+```jsx
+// 之前
+const [user] = useModel(null, () => getUser(id), [id], { suspense: { key: `user-${id}`, persist: true } });
+
+// 之后，推荐：不使用 suspense，用 loading 判断
+const [user, , { loading, error }] = useModel(null, () => getUser(id), [id]);
+if (loading) return '加载中';
+if (error) return '加载失败';
+
+// 之后，需要使用 suspense：去掉 persist，用 React 的 key 重新挂载组件
+<Suspense fallback="加载中"><User key={id} id={id} /></Suspense>
+```
+
+用 React 的 `key` 时需要注意：
+
+- 组件内部的状态会重置，需要保留的状态放到外层组件中
+- ⚠️ 数据保存在组件外的 model 时，不同的参数不要使用同一个 model，否则快速切换后仍然可能显示其他参数的数据。改为每个参数一个 model，见 [README](https://github.com/ZhouYK/femo#persist)
+
+#### useSubscribe
+
+```js
+// 之前
+useSubscribe([model], (value) => report(value));
+// 之后
+useEffect(() => subscribe([model], (value) => report(value)), []);
+```
+
+`useSubscribe` 在渲染时订阅，组件挂起时会重复执行回调，卸载后也不会停止（[#75](https://github.com/ZhouYK/femo/issues/75)），改为 `useEffect` 后不会再出现。其他不同的地方：
+
+- 渲染之后、挂载之前的更新不会通知。默认会在挂载时用最新的值执行一次回调，所以只有第三个参数为 `false` 时会受影响
+- 服务端渲染时不会执行回调
+
+### 已知问题
+
+- 3.5.1 中列出的已知问题，除了和 `persist` 有关的两个（[#177](https://github.com/ZhouYK/femo/issues/177)、[#178](https://github.com/ZhouYK/femo/issues/178)），以及上面提到的 merge 策略的两个问题，其他仍然存在
+
 ## 3.5.1
 
 修复使用 `suspense.key` 首次加载后，`successful` 和 `error` 不正确的问题，公开的 API 没有变化。没有使用 `suspense.key` 的项目不受影响。
