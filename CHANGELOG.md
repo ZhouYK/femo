@@ -112,11 +112,20 @@ if (loading) return '加载中';
 if (error) return '加载失败';
 
 // 之后，需要使用 suspense：去掉 persist，用 React 的 key 重新挂载组件
-<Suspense fallback="加载中"><User key={id} id={id} /></Suspense>
+// Boundary 是错误边界，代码见 README
+<Suspense fallback="加载中">
+  <Boundary key={id} onRetry={() => clearSuspenseError(`user-${id}`)}><User id={id} /></Boundary>
+</Suspense>
 ```
+
+用 `loading` 时需要注意：
+
+- 以前使用相同 key 的组件，首次加载时共用一个请求，改为 `loading` 后会各自请求。需要共用时，把数据保存在组件外的 model 中，只在一个组件中加载，其他组件用 `useModel(model)` 读取
+- 服务端渲染只会输出“加载中”，数据由浏览器重新请求。需要在服务端输出数据时，用 React 的 `key`
 
 用 React 的 `key` 时需要注意：
 
+- ⚠️ 切换后请求失败时，没有数据（`persist` 会保留上一次的数据），直接使用 `user.name` 会报错，没有错误边界时整个页面会变成空白。需要添加错误边界，放在 `Suspense` 里面，并且用 `key` 重置，否则切换到其他参数后仍然会停在错误的状态，见 [README](https://github.com/ZhouYK/femo#suspense-retry)
 - 组件内部的状态会重置，需要保留的状态放到外层组件中
 - ⚠️ 数据保存在组件外的 model 时，不同的参数不要使用同一个 model，否则快速切换后仍然可能显示其他参数的数据。改为每个参数一个 model，见 [README](https://github.com/ZhouYK/femo#persist)
 
@@ -133,6 +142,10 @@ useEffect(() => subscribe([model], (value) => report(value)), []);
 
 - 渲染之后、挂载之前的更新不会通知。默认会在挂载时用最新的值执行一次回调，所以只有第三个参数为 `false` 时会受影响
 - 服务端渲染时不会执行回调
+
+### 修复
+
+- 使用 `suspense.key` 的组件卸载时，不再删除其他组件正在加载的缓存，避免重复请求。比如两个组件互换参数，或者关闭一个组件时，另一个组件正在加载相同的数据（[#181](https://github.com/ZhouYK/femo/pull/181)）
 
 ### 已知问题
 
